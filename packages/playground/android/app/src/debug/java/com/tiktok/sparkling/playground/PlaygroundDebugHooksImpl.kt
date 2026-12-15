@@ -5,12 +5,21 @@ package com.tiktok.sparkling.playground
 
 import android.app.Application
 import com.lynx.tasm.LynxEnvKey
+import com.lynx.tasm.behavior.Behavior
+import com.lynx.tasm.behavior.LynxContext
+import com.lynx.tasm.behavior.shadow.ShadowNode
+import com.lynx.tasm.behavior.shadow.text.TextShadowNode
+import com.lynx.tasm.behavior.ui.LynxUI
+import com.lynx.tasm.behavior.ui.text.UIText
+import com.lynx.tasm.behavior.ui.view.UIComponent
+import com.lynx.tasm.behavior.ui.view.UIView
 import com.lynx.tasm.service.ILynxTrailService
 import com.lynx.tasm.service.IServiceProvider
 import com.lynx.tasm.service.LynxServiceCenter
 import com.tiktok.sparkling.debugtool.SparklingDebugTool
 import com.tiktok.sparkling.hybridkit.config.LogConfig
 import com.tiktok.sparkling.hybridkit.config.SparklingHybridConfig
+import com.tiktok.sparkling.hybridkit.config.SparklingLynxConfig
 import com.tiktok.sparkling.hybridkit.utils.HybridLogger
 import com.tiktok.sparkling.hybridkit.utils.LogLevel
 
@@ -22,10 +31,10 @@ import com.tiktok.sparkling.hybridkit.utils.LogLevel
  * store.
  *
  * Also disables Lynx lazy accessibility init (`enable_lazy_init_a11y = false`)
- * in debug builds so [com.lynx.tasm.behavior.ui.LynxAccessibilityNodeProvider]
- * attaches without requiring Touch Exploration (TalkBack), allowing UI
- * automation tools (UiAutomator / Maestro) to inspect and interact with Lynx
- * text and view nodes.
+ * and UI flattening for `view`/`text`/`component` in debug builds so Lynx
+ * creates real Android views with `CustomAccessibilityDelegateCompat` without
+ * requiring TalkBack Touch Exploration, allowing UI automation tools
+ * (UiAutomator / Maestro) to inspect and interact with Lynx elements.
  */
 class PlaygroundDebugHooksImpl : PlaygroundDebugHooks {
     override fun onApplicationCreate(application: Application) {
@@ -37,6 +46,37 @@ class PlaygroundDebugHooksImpl : PlaygroundDebugHooks {
                 enableFloatingBall = true,
             ),
         )
+    }
+
+    override fun configureLynxConfig(builder: SparklingLynxConfig.Builder) {
+        builder.setAdditionInit {
+            addBehavior(
+                object : Behavior("view", false, true) {
+                    override fun createUIWithParams(
+                        context: LynxContext,
+                        params: Any?,
+                    ): LynxUI<*> = UIView(context, params)
+                },
+            )
+            addBehavior(
+                object : Behavior("text", false, true) {
+                    override fun createUIWithParams(
+                        context: LynxContext,
+                        params: Any?,
+                    ): LynxUI<*> = UIText(context, params)
+
+                    override fun createShadowNode(): ShadowNode = TextShadowNode()
+                },
+            )
+            addBehavior(
+                object : Behavior("component", false, true) {
+                    override fun createUIWithParams(
+                        context: LynxContext,
+                        params: Any?,
+                    ): LynxUI<*> = UIComponent(context, params)
+                },
+            )
+        }
     }
 
     private fun registerDebugAccessibilityTrailService() {

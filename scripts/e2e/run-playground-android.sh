@@ -240,7 +240,21 @@ for fname in ("initial-window.xml", "final-window.xml"):
 hpath = os.path.join(artifacts_dir, "initial-maestro-hierarchy.json")
 if os.path.isfile(hpath):
     raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()
-    print(f"::warning::Android initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+    try:
+        data = json.loads(raw)
+        texts = []
+        def walk(n):
+            attrs = n.get("attributes") or {}
+            t = (attrs.get("text") or "").strip()
+            a = (attrs.get("accessibilityText") or "").strip()
+            if t or a:
+                texts.append(t if t == a or not a else (a if not t else f"{t}|{a}"))
+            for c in n.get("children") or []:
+                walk(c)
+        walk(data)
+        print(f"::warning::Android maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:40])[:900])
+    except Exception:
+        print(f"::warning::Android initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
 
 lpath = os.path.join(artifacts_dir, "logcat.txt")
 if os.path.isfile(lpath):
