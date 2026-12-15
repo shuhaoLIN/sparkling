@@ -20,7 +20,17 @@ tags:
     timeout: 20000
 - tapOn: "https://picsum.photos/200"
 - inputText: "${DOWNLOAD_TEST_URL}"
-- hideKeyboard
+- runFlow:
+    when:
+      platform: Android
+    commands:
+      - hideKeyboard
+- runFlow:
+    when:
+      platform: iOS
+    commands:
+      - pressKey: Enter
+      - tapOn: "Download a File"
 - scrollUntilVisible:
     element: "^Download$"
     direction: DOWN

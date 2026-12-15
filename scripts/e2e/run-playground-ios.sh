@@ -630,7 +630,7 @@ PY
 )"
     if [[ -n "$first_failed_flow" ]]; then
       echo "==> [e2e:ios] Re-running first failed flow ($first_failed_flow) to capture exact failure screen state"
-      python3 - 120 "$ARTIFACTS_DIR/failed-flow-stdout.txt" \
+      python3 - 240 "$ARTIFACTS_DIR/failed-flow-stdout.txt" \
         "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
         -e "APP_ID=$APP_ID" \
         -e "DOWNLOAD_TEST_URL=$download_test_url" \
