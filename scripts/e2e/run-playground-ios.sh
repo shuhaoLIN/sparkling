@@ -154,17 +154,26 @@ with open(log_path, "wb") as lf:
 PY
   if [[ "$status" -ne 0 ]]; then
     local err_summary=""
+    local tail_summary=""
     err_summary="$(python3 - "$log_file" <<'PY' 2>/dev/null || true
 import re, sys
-lines = open(sys.argv[1], "r", encoding="utf-8", errors="replace").splitlines()
-err_pat = re.compile(r"(?:\berror:|fatal error:|BUILD FAILED|Bad CPU type|Undefined symbols|Command .* failed)", re.I)
+lines = open(sys.argv[1], "r", encoding="utf-8", errors="replace").read().splitlines()
+err_pat = re.compile(r"(?:\berror:|fatal error:|BUILD FAILED|Bad CPU type|Undefined symbols|Command .* failed|No such file|Permission denied|sandbox is not in sync)", re.I)
 hits = [l.strip() for l in lines if err_pat.search(l)]
 selected = hits[-15:] if hits else [l.strip() for l in lines[-25:]]
 out = re.sub(r"[^\x20-\x7e]+", " ", " | ".join(selected))
 print(re.sub(r"\s+", " ", out).strip()[:900])
 PY
 )"
+    tail_summary="$(python3 - "$log_file" <<'PY' 2>/dev/null || true
+import re, sys
+lines = [l.strip() for l in open(sys.argv[1], "r", encoding="utf-8", errors="replace").read().splitlines() if l.strip()]
+out = re.sub(r"[^\x20-\x7e]+", " ", " | ".join(lines[-20:]))
+print(re.sub(r"\s+", " ", out).strip()[:900])
+PY
+)"
     ERROR_EMITTED="1"
+    echo "::warning::[e2e:ios] Step '$label' log tail: $tail_summary"
     echo "::error::[e2e:ios] Step '$label' failed (exit $status): $err_summary"
     exit "$status"
   fi
