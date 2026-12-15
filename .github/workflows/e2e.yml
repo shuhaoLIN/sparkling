@@ -145,9 +145,17 @@ jobs:
       - name: Setup Ruby
         uses: ruby/setup-ruby@v1
         with:
-          ruby-version: '3.2.6'
+          ruby-version: '3.2'
           bundler-cache: true
           working-directory: packages/playground/ios
+
+      - name: Cache CocoaPods downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/Library/Caches/CocoaPods
+          key: ${{ runner.os }}-cocoapods-${{ hashFiles('packages/playground/ios/Podfile', 'packages/playground/ios/Gemfile.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cocoapods-
 
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
