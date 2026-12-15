@@ -380,6 +380,23 @@ build_ios() {
     && "$cached_podfile_sha" == "$podfile_sha" ]] \
     && cmp -s "$IOS_DIR/Podfile.lock" "$IOS_DIR/Pods/Manifest.lock"; then
     echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile & lockfile unchanged)"
+    # When static linkage produces no dynamic pod frameworks, `pod install` omits
+    # Pods-${SCHEME}-frameworks.sh and removes the [CP] Embed Pods Frameworks phase
+    # from project.pbxproj. Reusing cached Pods/ against a fresh git checkout of
+    # project.pbxproj therefore needs matching no-op filelists/script when absent.
+    local support_dir="$IOS_DIR/Pods/Target Support Files/Pods-${SCHEME}"
+    local fw_script="$support_dir/Pods-${SCHEME}-frameworks.sh"
+    local fw_in="$support_dir/Pods-${SCHEME}-frameworks-Debug-input-files.xcfilelist"
+    local fw_out="$support_dir/Pods-${SCHEME}-frameworks-Debug-output-files.xcfilelist"
+    if [[ ! -f "$fw_in" || ! -f "$fw_out" ]]; then
+      echo "==> [e2e:ios] Provisioning no-op [CP] Embed Pods Frameworks files for cached static Pods"
+      if [[ ! -f "$fw_script" ]]; then
+        printf '#!/bin/sh\nexit 0\n' > "$fw_script"
+        chmod +x "$fw_script"
+      fi
+      [[ -f "$fw_in" ]] || : > "$fw_in"
+      [[ -f "$fw_out" ]] || : > "$fw_out"
+    fi
   else
     CURRENT_STAGE="pod-install"
     if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
