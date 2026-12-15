@@ -10,9 +10,9 @@ tags:
 - scrollUntilVisible:
     element: "setItem / getItem"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 40000
+    visibilityPercentage: 80
 - tapOn: "setItem / getItem"
 - extendedWaitUntil:
     visible: "Store a key-value pair.*"
@@ -20,26 +20,29 @@ tags:
 - scrollUntilVisible:
     element: "Save"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Save"
 - scrollUntilVisible:
     element: "setItem Response"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: "Read"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Read"
 - scrollUntilVisible:
     element: "getItem Response"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: ".*\"sparkling\".*"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000

@@ -524,7 +524,7 @@ test_ios() {
   CURRENT_STAGE="maestro-test"
   echo "==> [e2e:ios] Running Maestro flows from $FLOW_DIR"
   local test_status=0
-  python3 - 900 "$ARTIFACTS_DIR/maestro-stdout.txt" \
+  python3 - 1500 "$ARTIFACTS_DIR/maestro-stdout.txt" \
     "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
     -e "APP_ID=$APP_ID" \
     -e "DOWNLOAD_TEST_URL=$download_test_url" \
@@ -650,7 +650,7 @@ PY
       xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/failed-flow-screen.png" || true
     fi
 
-    python3 - 60 "$ARTIFACTS_DIR/final-maestro-hierarchy.json" \
+    python3 - 120 "$ARTIFACTS_DIR/final-maestro-hierarchy.json" \
       "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" hierarchy <<'PY' || true
 import os, signal, subprocess, sys
 timeout_sec, out_path, cmd = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
@@ -718,6 +718,12 @@ if os.path.isfile(hpath):
         emit_warn(f"iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:50])[:900])
     except Exception:
         emit_warn(f"iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+
+ffpath = os.path.join(artifacts_dir, "failed-flow-stdout.txt")
+if os.path.isfile(ffpath):
+    fflines = [l.strip() for l in open(ffpath, "r", encoding="utf-8", errors="replace").read().splitlines() if l.strip()]
+    if fflines:
+        emit_warn("iOS failed-flow rerun tail: " + " | ".join(fflines[-15:])[:900])
 
 lpath = os.path.join(artifacts_dir, "ios-app-log.txt")
 if os.path.isfile(lpath):

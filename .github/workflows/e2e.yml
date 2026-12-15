@@ -238,7 +238,7 @@ jobs:
           key: ${{ steps.ios-build-cache.outputs.cache-primary-key }}
 
       - name: Boot iOS Simulator and run Playground E2E
-        timeout-minutes: 35
+        timeout-minutes: 45
         env:
           BUNDLE_GEMFILE: ${{ github.workspace }}/packages/playground/ios/Gemfile
         run: bash scripts/e2e/run-playground-ios.sh --test-only

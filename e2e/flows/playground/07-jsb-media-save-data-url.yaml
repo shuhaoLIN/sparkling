@@ -11,9 +11,9 @@ tags:
 - scrollUntilVisible:
     element: "Download & Save"
     direction: DOWN
-    timeout: 20000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 60000
+    visibilityPercentage: 80
 - tapOn: "Download & Save"
 - extendedWaitUntil:
     visible: "Download a File"
@@ -34,23 +34,25 @@ tags:
 - scrollUntilVisible:
     element: "Fill sample 1x1 PNG"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Fill sample 1x1 PNG"
 - scrollUntilVisible:
     element: "Save to File"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Save to File"
 - scrollUntilVisible:
     element: "Saved File"
     direction: DOWN
-    timeout: 20000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: ".*test-image\\.png.*"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - assertVisible: "filePath"

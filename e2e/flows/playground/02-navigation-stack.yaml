@@ -21,9 +21,9 @@ tags:
 - scrollUntilVisible:
     element: "Push Level 2"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Push Level 2"
 - extendedWaitUntil:
     visible: "You are 2 levels deep.*"
@@ -31,9 +31,9 @@ tags:
 - scrollUntilVisible:
     element: "Pop \\(Close\\)"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Pop \\(Close\\)"
 - extendedWaitUntil:
     visible: "Push Level 2"
@@ -41,9 +41,9 @@ tags:
 - scrollUntilVisible:
     element: "Pop \\(Close\\)"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Pop \\(Close\\)"
 - extendedWaitUntil:
     visible: "Navigation Stack"

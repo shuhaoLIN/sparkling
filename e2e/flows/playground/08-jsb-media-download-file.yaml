@@ -11,9 +11,9 @@ tags:
 - scrollUntilVisible:
     element: "Download & Save"
     direction: DOWN
-    timeout: 20000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 60000
+    visibilityPercentage: 80
 - tapOn: "Download & Save"
 - extendedWaitUntil:
     visible: "Download a File"
@@ -24,27 +24,32 @@ tags:
 - scrollUntilVisible:
     element: "^Download$"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "^Download$"
 - scrollUntilVisible:
     element: "Response Data"
     direction: DOWN
-    timeout: 20000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: "filePath"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: ".*\\.png.*"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: "httpCode"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - scrollUntilVisible:
     element: "^200$"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000

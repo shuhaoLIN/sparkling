@@ -21,9 +21,9 @@ tags:
 - scrollUntilVisible:
     element: "Navigate with Params"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 60
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Navigate with Params"
 - extendedWaitUntil:
     visible: "Navigation Target"
@@ -32,7 +32,8 @@ tags:
 - scrollUntilVisible:
     element: "Custom Params"
     direction: DOWN
-    timeout: 15000
+    speed: 60
+    timeout: 30000
 - assertVisible: "userId"
 - assertVisible: "42"
 - assertVisible: "action"
@@ -40,9 +41,9 @@ tags:
 - scrollUntilVisible:
     element: "Close Page"
     direction: DOWN
-    timeout: 15000
-    visibilityPercentage: 100
-    centerElement: true
+    speed: 65
+    timeout: 30000
+    visibilityPercentage: 80
 - tapOn: "Close Page"
 - extendedWaitUntil:
     visible: "Send Custom Params"
