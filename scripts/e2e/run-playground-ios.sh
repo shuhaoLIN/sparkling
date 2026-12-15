@@ -142,7 +142,7 @@ ensure_sparkling_macro_host_arch() {
   echo "==> [e2e:ios] Rebuilding SparklingMacro compiler plugin for host arch ($host_arch)..."
   (
     cd "$macro_dir"
-    run_step "build-sparkling-macro" 900 swift build -c release --target SparklingMacrosImpl
+    run_step "build-sparkling-macro" 900 swift build -c release
   )
   local bin_dir
   bin_dir="$(cd "$macro_dir" && swift build -c release --show-bin-path 2>/dev/null || echo "$macro_dir/.build/release")"
@@ -482,6 +482,45 @@ PY
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    local first_failed_flow=""
+    first_failed_flow="$(python3 - "$ARTIFACTS_DIR/report.xml" "$FLOW_DIR" <<'PY' || true
+import os, sys, xml.etree.ElementTree as ET
+rpath, fdir = sys.argv[1], sys.argv[2]
+if os.path.isfile(rpath):
+    try:
+        for tc in ET.parse(rpath).iter("testcase"):
+            if tc.find("failure") is not None:
+                name = tc.attrib.get("name", "")
+                cand = os.path.join(fdir, f"{name}.yaml")
+                if os.path.isfile(cand):
+                    print(cand)
+                    break
+    except Exception:
+        pass
+PY
+)"
+    if [[ -n "$first_failed_flow" ]]; then
+      echo "==> [e2e:ios] Re-running first failed flow ($first_failed_flow) to capture exact failure screen state"
+      python3 - 120 "$ARTIFACTS_DIR/failed-flow-stdout.txt" \
+        "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
+        -e "APP_ID=$APP_ID" \
+        -e "DOWNLOAD_TEST_URL=$download_test_url" \
+        "$first_failed_flow" <<'PY' || true
+import os, signal, subprocess, sys
+timeout_sec, out_path, cmd = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+with open(out_path, "wb") as f:
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        p.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+PY
+      xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/failed-flow-screen.png" || true
+    fi
+
     python3 - 60 "$ARTIFACTS_DIR/final-maestro-hierarchy.json" \
       "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" hierarchy <<'PY' || true
 import os, signal, subprocess, sys
@@ -502,8 +541,28 @@ import json
 import os
 import re
 import sys
+import xml.etree.ElementTree as ET
 
 artifacts_dir = sys.argv[1]
+fpath = os.path.join(artifacts_dir, "fixture-server.log")
+if os.path.isfile(fpath):
+    flog = re.sub(r"\s+", " ", open(fpath, "r", encoding="utf-8", errors="replace").read()).strip()
+    if flog:
+        print(f"::warning::iOS fixture-server.log: {flog[:900]}")
+
+rpath = os.path.join(artifacts_dir, "report.xml")
+if os.path.isfile(rpath):
+    try:
+        rtree = ET.parse(rpath)
+        fails = []
+        for tc in rtree.iter("testcase"):
+            for fl in tc.findall("failure"):
+                fails.append(f"{tc.attrib.get('name')}: {(fl.text or fl.attrib.get('message') or '').strip()}")
+        if fails:
+            print("::warning::iOS JUnit failures: " + " || ".join(fails)[:950])
+    except Exception:
+        pass
+
 hpath = os.path.join(artifacts_dir, "final-maestro-hierarchy.json")
 if os.path.isfile(hpath):
     raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()

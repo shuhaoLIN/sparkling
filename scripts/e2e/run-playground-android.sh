@@ -210,6 +210,37 @@ PY
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    local first_failed_flow=""
+    first_failed_flow="$(python3 - "$ARTIFACTS_DIR/report.xml" "$FLOW_DIR" <<'PY' || true
+import os, sys, xml.etree.ElementTree as ET
+rpath, fdir = sys.argv[1], sys.argv[2]
+if os.path.isfile(rpath):
+    try:
+        for tc in ET.parse(rpath).iter("testcase"):
+            if tc.find("failure") is not None:
+                name = tc.attrib.get("name", "")
+                cand = os.path.join(fdir, f"{name}.yaml")
+                if os.path.isfile(cand):
+                    print(cand)
+                    break
+    except Exception:
+        pass
+PY
+)"
+    if [[ -n "$first_failed_flow" ]]; then
+      echo "==> [e2e:android] Re-running first failed flow ($first_failed_flow) to capture exact failure screen state"
+      "$maestro_cmd" --no-ansi --platform android --device "$device_serial" test \
+        -e "APP_ID=$APP_ID" \
+        -e "DOWNLOAD_TEST_URL=$download_test_url" \
+        "$first_failed_flow" >/dev/null 2>&1 || true
+      adb -s "$device_serial" exec-out screencap -p > "$ARTIFACTS_DIR/failed-flow-screen.png" || true
+      adb -s "$device_serial" shell uiautomator dump /sdcard/window-failed.xml >/dev/null 2>&1 || true
+      adb -s "$device_serial" pull /sdcard/window-failed.xml "$ARTIFACTS_DIR/failed-flow-window.xml" >/dev/null 2>&1 || true
+      "$maestro_cmd" --no-ansi --platform android --device "$device_serial" hierarchy \
+        > "$ARTIFACTS_DIR/failed-flow-maestro-hierarchy.json" 2>&1 || true
+      adb -s "$device_serial" logcat -d > "$ARTIFACTS_DIR/logcat.txt" || true
+    fi
+
     python3 - "$ARTIFACTS_DIR" "$device_serial" <<'PY' || true
 import json
 import os
@@ -219,6 +250,24 @@ import sys
 import xml.etree.ElementTree as ET
 
 artifacts_dir, serial = sys.argv[1], sys.argv[2]
+
+fpath = os.path.join(artifacts_dir, "fixture-server.log")
+if os.path.isfile(fpath):
+    flog = re.sub(r"\s+", " ", open(fpath, "r", encoding="utf-8", errors="replace").read()).strip()
+    if flog:
+        print(f"::warning::Android fixture-server.log: {flog[:900]}")
+
+rpath = os.path.join(artifacts_dir, "report.xml")
+if os.path.isfile(rpath):
+    try:
+        fails = []
+        for tc in ET.parse(rpath).iter("testcase"):
+            for fl in tc.findall("failure"):
+                fails.append(f"{tc.attrib.get('name')}: {(fl.text or fl.attrib.get('message') or '').strip()}")
+        if fails:
+            print("::warning::Android JUnit failures: " + " || ".join(fails)[:950])
+    except Exception:
+        pass
 
 try:
     focus = subprocess.check_output(
@@ -232,7 +281,7 @@ try:
 except Exception:
     pass
 
-for fname in ("initial-window.xml", "final-window.xml"):
+for fname in ("failed-flow-window.xml", "final-window.xml"):
     fpath = os.path.join(artifacts_dir, fname)
     if not os.path.isfile(fpath):
         continue
@@ -244,16 +293,17 @@ for fname in ("initial-window.xml", "final-window.xml"):
             desc = (elem.attrib.get("content-desc") or "").strip()
             cls = (elem.attrib.get("class") or "").split(".")[-1]
             rid = (elem.attrib.get("resource-id") or "").split("/")[-1]
+            b = elem.attrib.get("bounds") or ""
             if txt or desc:
-                items.append(f"{cls}({rid}):text={txt!r},desc={desc!r}")
-            elif cls in ("LynxView", "SimpleLynxKitView", "WebView", "TextView", "Button", "FrameLayout") and rid:
-                items.append(f"{cls}({rid})")
-        print(f"::warning::Android {fname} nodes ({len(items)}): " + " ; ".join(items[:25])[:900])
+                items.append(f"{cls}({rid}){b}:text={txt!r},desc={desc!r}")
+        print(f"::warning::Android {fname} nodes ({len(items)}): " + " ; ".join(items[:35])[:950])
     except Exception as e:
         print(f"::warning::Failed parsing {fname}: {e}")
 
-hpath = os.path.join(artifacts_dir, "initial-maestro-hierarchy.json")
-if os.path.isfile(hpath):
+for hname in ("failed-flow-maestro-hierarchy.json", "initial-maestro-hierarchy.json"):
+    hpath = os.path.join(artifacts_dir, hname)
+    if not os.path.isfile(hpath):
+        continue
     raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()
     try:
         data = json.loads(raw)
@@ -267,12 +317,19 @@ if os.path.isfile(hpath):
             for c in n.get("children") or []:
                 walk(c)
         walk(data)
-        print(f"::warning::Android maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:40])[:900])
+        print(f"::warning::Android {hname} texts ({len(texts)}): " + " ; ".join(texts[:50])[:950])
     except Exception:
-        print(f"::warning::Android initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+        print(f"::warning::Android {hname} ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
 
 lpath = os.path.join(artifacts_dir, "logcat.txt")
 if os.path.isfile(lpath):
+    media_hits = []
+    media_pat = re.compile(r"OkHttp|DownloadFileMethod|SaveDataURLMethod|BridgeAPIRequestUtils|media\.downloadFile|media\.saveDataURL|AppNetworkDepend|18923", re.I)
+    for line in open(lpath, "r", encoding="utf-8", errors="replace"):
+        if media_pat.search(line):
+            media_hits.append(line.strip())
+    if media_hits:
+        print(f"::warning::Android media/network logcat ({len(media_hits)} hits, last 15): " + " || ".join(media_hits[-15:])[:950])
     hits = []
     pat = re.compile(r"Lynx|Sparkling|Hybrid|UnsatisfiedLink|dlopen|Template|lynx\.bundle|sparkling\.playground|AndroidRuntime|ERROR|Exception", re.I)
     for line in open(lpath, "r", encoding="utf-8", errors="replace"):
