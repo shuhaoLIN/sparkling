@@ -1,0 +1,45 @@
+appId: ${APP_ID}
+tags:
+  - smoke
+  - playground
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Open Page"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "setItem / getItem"
+    direction: DOWN
+    timeout: 15000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "setItem / getItem"
+- extendedWaitUntil:
+    visible: "Store a key-value pair.*"
+    timeout: 20000
+- scrollUntilVisible:
+    element: "Save"
+    direction: DOWN
+    timeout: 15000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "Save"
+- scrollUntilVisible:
+    element: "setItem Response"
+    direction: DOWN
+    timeout: 15000
+- scrollUntilVisible:
+    element: "Read"
+    direction: DOWN
+    timeout: 15000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "Read"
+- scrollUntilVisible:
+    element: "getItem Response"
+    direction: DOWN
+    timeout: 15000
+- scrollUntilVisible:
+    element: ".*\"sparkling\".*"
+    direction: DOWN
+    timeout: 15000

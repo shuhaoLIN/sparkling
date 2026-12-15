@@ -1,0 +1,197 @@
+#!/usr/bin/env bash
+# Copyright (c) 2026 TikTok Pte. Ltd.
+# Licensed under the Apache License Version 2.0 that can be found in the
+# LICENSE file in the root directory of this source tree.
+
+set -euo pipefail
+
+ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+PLAYGROUND_DIR="$ROOT_DIR/packages/playground"
+ANDROID_DIR="$PLAYGROUND_DIR/android"
+APK_PATH="$ANDROID_DIR/app/build/outputs/apk/debug/app-debug.apk"
+APP_ID="com.tiktok.sparkling.playground"
+LAUNCH_ACTIVITY="com.tiktok.sparkling.playground.SplashActivity"
+FLOW_DIR="${E2E_FLOW_DIR:-$ROOT_DIR/e2e/flows/playground}"
+ARTIFACTS_DIR="${E2E_ARTIFACTS_DIR:-$ROOT_DIR/.e2e-artifacts/playground-android}"
+ABI_FILTERS="${SPARKLING_ABI_FILTERS:-x86_64}"
+MAESTRO_BIN="${MAESTRO_BIN:-${HOME}/.maestro/bin/maestro}"
+
+MODE="all"
+for arg in "$@"; do
+  case "$arg" in
+    --build-only) MODE="build" ;;
+    --test-only) MODE="test" ;;
+    -h|--help)
+      echo "Usage: $0 [--build-only | --test-only]"
+      exit 0
+      ;;
+    *)
+      echo "Unknown option: $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+export MAESTRO_CLI_NO_ANALYTICS=1
+export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+
+build_android() {
+  echo "==> [e2e:android] Building workspace CLI and Playground Lynx bundles"
+  cd "$ROOT_DIR"
+  pnpm --filter sparkling-app-cli build
+  pnpm --filter sparkling-playground build
+
+  cd "$PLAYGROUND_DIR"
+  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" autolink --platform android
+  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" build --copy
+
+  if [[ ! -f "$ANDROID_DIR/app/src/main/assets/main.lynx.bundle" ]]; then
+    echo "::error::Missing bundled Lynx asset at $ANDROID_DIR/app/src/main/assets/main.lynx.bundle"
+    exit 1
+  fi
+
+  echo "==> [e2e:android] Assembling Debug APK (sparklingAbiFilters=$ABI_FILTERS)"
+  cd "$ANDROID_DIR"
+  SPARKLING_USE_NATIVE_ASSETS=true ./gradlew assembleDebug \
+    "-PsparklingAbiFilters=$ABI_FILTERS" \
+    --no-daemon
+
+  if [[ ! -f "$APK_PATH" ]]; then
+    echo "::error::Built APK not found at $APK_PATH"
+    exit 1
+  fi
+  echo "==> [e2e:android] Built APK: $APK_PATH"
+}
+
+resolve_maestro() {
+  if [[ -x "$MAESTRO_BIN" ]]; then
+    echo "$MAESTRO_BIN"
+    return 0
+  fi
+  if command -v maestro >/dev/null 2>&1; then
+    command -v maestro
+    return 0
+  fi
+  echo "::error::Maestro CLI not found (checked $MAESTRO_BIN and PATH)" >&2
+  return 1
+}
+
+resolve_android_device() {
+  if [[ -n "${ANDROID_SERIAL:-}" ]]; then
+    echo "$ANDROID_SERIAL"
+    return 0
+  fi
+  local serial
+  serial="$(adb devices | awk 'NR>1 && $2=="device" {print $1; exit}')"
+  if [[ -z "$serial" ]]; then
+    echo "::error::No connected Android device or emulator found" >&2
+    adb devices >&2 || true
+    return 1
+  fi
+  echo "$serial"
+}
+
+test_android() {
+  mkdir -p "$ARTIFACTS_DIR"
+  local maestro_cmd
+  maestro_cmd="$(resolve_maestro)"
+  local device_serial
+  device_serial="$(resolve_android_device)"
+
+  echo "==> [e2e:android] Using device: $device_serial"
+  echo "==> [e2e:android] Using Maestro: $("$maestro_cmd" --version 2>/dev/null || echo "$maestro_cmd")"
+
+  if [[ ! -f "$APK_PATH" ]]; then
+    echo "::error::APK not found at $APK_PATH. Run with --build-only first."
+    exit 1
+  fi
+
+  adb -s "$device_serial" wait-for-device
+  adb -s "$device_serial" logcat -c || true
+
+  echo "==> [e2e:android] Installing $APK_PATH"
+  adb -s "$device_serial" install -r -t "$APK_PATH"
+
+  echo "==> [e2e:android] Smoke-launching $APP_ID/$LAUNCH_ACTIVITY"
+  adb -s "$device_serial" shell am start -W -n "$APP_ID/$LAUNCH_ACTIVITY"
+  sleep 5
+
+  local pid
+  pid="$(adb -s "$device_serial" shell pidof "$APP_ID" | tr -d '\r' || true)"
+  if [[ -z "$pid" ]]; then
+    echo "::error::App process $APP_ID is not running after launch"
+    adb -s "$device_serial" exec-out screencap -p > "$ARTIFACTS_DIR/launch-failed.png" || true
+    adb -s "$device_serial" logcat -d > "$ARTIFACTS_DIR/logcat.txt" || true
+    exit 1
+  fi
+  echo "==> [e2e:android] App process running (PID=$pid)"
+
+  adb -s "$device_serial" exec-out screencap -p > "$ARTIFACTS_DIR/initial-launch.png" || true
+  adb -s "$device_serial" shell uiautomator dump /sdcard/window.xml >/dev/null 2>&1 || true
+  adb -s "$device_serial" pull /sdcard/window.xml "$ARTIFACTS_DIR/initial-window.xml" >/dev/null 2>&1 || true
+  "$maestro_cmd" --no-ansi --platform android --device "$device_serial" hierarchy \
+    > "$ARTIFACTS_DIR/initial-maestro-hierarchy.json" 2>&1 || true
+
+  echo "==> [e2e:android] Running Maestro flows from $FLOW_DIR"
+  local test_status=0
+  "$maestro_cmd" --no-ansi --platform android --device "$device_serial" test \
+    -e "APP_ID=$APP_ID" \
+    --format junit \
+    --output "$ARTIFACTS_DIR/report.xml" \
+    --test-output-dir "$ARTIFACTS_DIR/maestro-output" \
+    --debug-output "$ARTIFACTS_DIR/maestro-debug" \
+    "$FLOW_DIR" || test_status=$?
+
+  echo "==> [e2e:android] Collecting post-test artifacts into $ARTIFACTS_DIR"
+  adb -s "$device_serial" exec-out screencap -p > "$ARTIFACTS_DIR/final-screen.png" || true
+  adb -s "$device_serial" shell uiautomator dump /sdcard/window-final.xml >/dev/null 2>&1 || true
+  adb -s "$device_serial" pull /sdcard/window-final.xml "$ARTIFACTS_DIR/final-window.xml" >/dev/null 2>&1 || true
+  adb -s "$device_serial" logcat -d > "$ARTIFACTS_DIR/logcat.txt" || true
+
+  if python3 - "$ARTIFACTS_DIR/logcat.txt" "$APP_ID" <<'PY'
+import re
+import sys
+
+log_path, app_id = sys.argv[1], sys.argv[2]
+with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+    lines = f.readlines()
+
+hits = []
+for idx, line in enumerate(lines):
+    if re.search(r"FATAL EXCEPTION|Fatal signal|ANR in ", line):
+        window = "".join(lines[max(0, idx - 2) : min(len(lines), idx + 12)])
+        if app_id in window:
+            hits.append((idx + 1, window))
+
+if hits:
+    print(f"::error::Detected {len(hits)} crash/ANR block(s) for {app_id} in logcat:")
+    for line_no, block in hits[:5]:
+        print(f"--- logcat line {line_no} ---")
+        print(block.rstrip())
+    sys.exit(1)
+sys.exit(0)
+PY
+  then
+    echo "==> [e2e:android] No crashes or ANRs detected for $APP_ID in logcat"
+  else
+    if [[ "$test_status" -eq 0 ]]; then
+      test_status=1
+    fi
+  fi
+
+  if [[ "$test_status" -ne 0 ]]; then
+    echo "::error::Android Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
+    exit "$test_status"
+  fi
+
+  echo "==> [e2e:android] Android Playground E2E passed!"
+}
+
+case "$MODE" in
+  build) build_android ;;
+  test) test_android ;;
+  all)
+    build_android
+    test_android
+    ;;
+esac
