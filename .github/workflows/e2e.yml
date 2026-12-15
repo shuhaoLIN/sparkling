@@ -1,6 +1,7 @@
 name: E2E Tests
 
 on:
+  pull_request:
   push:
     branches:
       - main
@@ -39,11 +40,44 @@ env:
   MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED: 'true'
 
 jobs:
+  changes:
+    name: Detect E2E scope
+    runs-on: ubuntu-latest
+    outputs:
+      run_e2e: ${{ github.event_name != 'pull_request' || steps.filter.outputs.e2e_scope == 'true' }}
+    steps:
+      - name: Checkout
+        if: github.event_name == 'pull_request'
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Paths filter
+        if: github.event_name == 'pull_request'
+        id: filter
+        uses: dorny/paths-filter@v3
+        with:
+          filters: |
+            e2e_scope:
+              - 'packages/playground/**'
+              - 'packages/sparkling-sdk/**'
+              - 'packages/sparkling-method/**'
+              - 'packages/methods/**'
+              - 'packages/sparkling-debug-tool/**'
+              - 'packages/sparkling-app-cli/**'
+              - 'packages/common/**'
+              - 'e2e/**'
+              - 'scripts/e2e/**'
+              - '.github/workflows/e2e.yml'
+              - 'package.json'
+              - 'pnpm-lock.yaml'
+
   e2e-playground-android:
     name: E2E Playground (Android)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'android'
+    needs: changes
+    if: needs.changes.outputs.run_e2e == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'android')
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -120,7 +154,8 @@ jobs:
     name: E2E Playground (iOS)
     runs-on: macos-15-intel
     timeout-minutes: 90
-    if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios'
+    needs: changes
+    if: needs.changes.outputs.run_e2e == 'true' && (github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios')
     steps:
       - name: Checkout
         uses: actions/checkout@v4

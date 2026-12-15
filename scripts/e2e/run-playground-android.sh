@@ -128,7 +128,18 @@ test_android() {
   adb -s "$device_serial" logcat -c || true
 
   echo "==> [e2e:android] Installing $APK_PATH"
-  adb -s "$device_serial" install -r -t "$APK_PATH"
+  adb -s "$device_serial" install -r -t -g "$APK_PATH"
+  adb -s "$device_serial" shell pm grant "$APP_ID" android.permission.READ_MEDIA_IMAGES >/dev/null 2>&1 || true
+  adb -s "$device_serial" shell run-as "$APP_ID" rm -rf cache/ >/dev/null 2>&1 || true
+
+  local fixture_port="${E2E_FIXTURE_PORT:-18923}"
+  python3 "$ROOT_DIR/scripts/e2e/fixture-server.py" 0.0.0.0 "$fixture_port" \
+    > "$ARTIFACTS_DIR/fixture-server.log" 2>&1 &
+  local fixture_pid=$!
+  trap 'kill "$fixture_pid" 2>/dev/null || true' RETURN
+  sleep 1
+  local download_test_url="${DOWNLOAD_TEST_URL:-http://10.0.2.2:${fixture_port}/sample.png}"
+  echo "==> [e2e:android] Local fixture server running (PID=$fixture_pid, url=$download_test_url)"
 
   echo "==> [e2e:android] Smoke-launching $APP_ID/$LAUNCH_ACTIVITY"
   adb -s "$device_serial" shell am start -W -n "$APP_ID/$LAUNCH_ACTIVITY"
@@ -154,6 +165,7 @@ test_android() {
   local test_status=0
   "$maestro_cmd" --no-ansi --platform android --device "$device_serial" test \
     -e "APP_ID=$APP_ID" \
+    -e "DOWNLOAD_TEST_URL=$download_test_url" \
     --format junit \
     --output "$ARTIFACTS_DIR/report.xml" \
     --test-output-dir "$ARTIFACTS_DIR/maestro-output" \

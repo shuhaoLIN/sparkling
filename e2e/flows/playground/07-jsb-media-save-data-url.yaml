@@ -1,0 +1,44 @@
+appId: ${APP_ID}
+tags:
+  - jsb
+  - media
+  - playground
+---
+- launchApp
+- extendedWaitUntil:
+    visible: "Open Page"
+    timeout: 30000
+- scrollUntilVisible:
+    element: "Download & Save"
+    direction: DOWN
+    timeout: 20000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "Download & Save"
+- extendedWaitUntil:
+    visible: "saveDataURL"
+    timeout: 20000
+- tapOn: "saveDataURL"
+- extendedWaitUntil:
+    visible: "Save Base64 Data"
+    timeout: 15000
+- scrollUntilVisible:
+    element: "Fill sample 1x1 PNG"
+    direction: DOWN
+    timeout: 15000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "Fill sample 1x1 PNG"
+- scrollUntilVisible:
+    element: "Save to File"
+    direction: DOWN
+    timeout: 15000
+    visibilityPercentage: 100
+    centerElement: true
+- tapOn: "Save to File"
+- scrollUntilVisible:
+    element: "Saved File"
+    direction: DOWN
+    timeout: 20000
+- assertVisible: "filePath"
+- assertVisible: ".*test-image\\.png.*"

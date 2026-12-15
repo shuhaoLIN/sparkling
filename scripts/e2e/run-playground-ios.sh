@@ -101,11 +101,63 @@ with open(log_path, "wb") as lf:
         sys.exit(124)
 PY
   if [[ "$status" -ne 0 ]]; then
-    local tail_msg
-    tail_msg="$(tail -n 25 "$log_file" | tr -s '[:space:]' ' ' | cut -c1-900)"
-    echo "::error::[e2e:ios] Step '$label' failed (exit $status): $tail_msg"
+    local err_summary
+    err_summary="$(python3 - "$log_file" <<'PY'
+import re, sys
+lines = open(sys.argv[1], "r", encoding="utf-8", errors="replace").splitlines()
+err_pat = re.compile(r"(?:\berror:|fatal error:|BUILD FAILED|Bad CPU type|Undefined symbols|Command .* failed)", re.I)
+hits = [l.strip() for l in lines if err_pat.search(l)]
+selected = hits[-15:] if hits else [l.strip() for l in lines[-25:]]
+print(re.sub(r"\s+", " ", " | ".join(selected))[:950])
+PY
+)"
+    echo "::error::[e2e:ios] Step '$label' failed (exit $status): $err_summary"
     exit "$status"
   fi
+}
+
+ensure_sparkling_macro_host_arch() {
+  local macro_dir="$ROOT_DIR/packages/sparkling-sdk/ios/SparklingMacro"
+  local macro_bin="$macro_dir/Release/SparklingMacro"
+  local host_arch
+  host_arch="$(uname -m)"
+
+  if [[ ! -f "$macro_bin" ]]; then
+    return 0
+  fi
+
+  if lipo -archs "$macro_bin" 2>/dev/null | tr ' ' '\n' | grep -qx "$host_arch"; then
+    echo "==> [e2e:ios] SparklingMacro binary already supports $host_arch"
+    return 0
+  fi
+
+  local cached_bin="$DERIVED_DATA/SparklingMacro-${host_arch}"
+  if [[ -x "$cached_bin" ]] && lipo -archs "$cached_bin" 2>/dev/null | tr ' ' '\n' | grep -qx "$host_arch"; then
+    cp "$cached_bin" "$macro_bin"
+    chmod +x "$macro_bin"
+    echo "==> [e2e:ios] Restored cached $host_arch SparklingMacro binary from $cached_bin"
+    return 0
+  fi
+
+  echo "==> [e2e:ios] Rebuilding SparklingMacro compiler plugin for host arch ($host_arch)..."
+  (
+    cd "$macro_dir"
+    run_step "build-sparkling-macro" 600 swift build -c release --target SparklingMacrosImpl
+  )
+  local built_bin="$macro_dir/.build/release/SparklingMacrosImpl"
+  if [[ ! -f "$built_bin" ]]; then
+    built_bin="$(find "$macro_dir/.build" -path '*/release/SparklingMacrosImpl' -type f | head -n 1 || true)"
+  fi
+  if [[ -z "$built_bin" || ! -f "$built_bin" ]]; then
+    echo "::error::Failed to locate built SparklingMacrosImpl binary for $host_arch"
+    exit 1
+  fi
+  mkdir -p "$DERIVED_DATA"
+  cp "$built_bin" "$cached_bin"
+  chmod +x "$cached_bin"
+  cp "$built_bin" "$macro_bin"
+  chmod +x "$macro_bin"
+  echo "==> [e2e:ios] Built and installed $host_arch SparklingMacro binary ($(lipo -archs "$macro_bin"))"
 }
 
 pick_simulator_info() {
@@ -253,6 +305,8 @@ build_ios() {
     printf '%s\n' "$podfile_sha" > "$IOS_DIR/Pods/.e2e-podfile-sha"
   fi
 
+  ensure_sparkling_macro_host_arch
+
   local xcodebuild_timeout="${XCODEBUILD_TIMEOUT_SECONDS:-3300}"
   run_step "xcodebuild" "$xcodebuild_timeout" xcodebuild \
     -workspace "$IOS_DIR/SparklingGo.xcworkspace" \
@@ -294,7 +348,14 @@ test_ios() {
 
   local marker_file
   marker_file="$(mktemp)"
-  trap 'rm -f "$marker_file"' RETURN
+  local fixture_port="${E2E_FIXTURE_PORT:-18923}"
+  python3 "$ROOT_DIR/scripts/e2e/fixture-server.py" 127.0.0.1 "$fixture_port" \
+    > "$ARTIFACTS_DIR/fixture-server.log" 2>&1 &
+  local fixture_pid=$!
+  trap 'rm -f "$marker_file"; kill "$fixture_pid" 2>/dev/null || true' RETURN
+  sleep 1
+  local download_test_url="${DOWNLOAD_TEST_URL:-http://127.0.0.1:${fixture_port}/sample.png}"
+  echo "==> [e2e:ios] Local fixture server running (PID=$fixture_pid, url=$download_test_url)"
 
   echo "==> [e2e:ios] Booting simulator $sim_udid"
   if ! xcrun simctl list devices booted | grep -q "$sim_udid"; then
@@ -317,6 +378,7 @@ test_ios() {
   python3 - 600 "$ARTIFACTS_DIR/maestro-stdout.txt" \
     "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
     -e "APP_ID=$APP_ID" \
+    -e "DOWNLOAD_TEST_URL=$download_test_url" \
     --format junit \
     --output "$ARTIFACTS_DIR/report.xml" \
     --test-output-dir "$ARTIFACTS_DIR/maestro-output" \
