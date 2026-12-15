@@ -4,6 +4,10 @@
 package com.tiktok.sparkling.playground
 
 import android.app.Application
+import com.lynx.tasm.LynxEnvKey
+import com.lynx.tasm.service.ILynxTrailService
+import com.lynx.tasm.service.IServiceProvider
+import com.lynx.tasm.service.LynxServiceCenter
 import com.tiktok.sparkling.debugtool.SparklingDebugTool
 import com.tiktok.sparkling.hybridkit.config.LogConfig
 import com.tiktok.sparkling.hybridkit.config.SparklingHybridConfig
@@ -16,15 +20,40 @@ import com.tiktok.sparkling.hybridkit.utils.LogLevel
  * [SparklingDebugTool.init] runs with `enableFloatingBall = true`, so the
  * host only needs to forward host-side logs (HybridLogger) into the console
  * store.
+ *
+ * Also disables Lynx lazy accessibility init (`enable_lazy_init_a11y = false`)
+ * in debug builds so [com.lynx.tasm.behavior.ui.LynxAccessibilityNodeProvider]
+ * attaches without requiring Touch Exploration (TalkBack), allowing UI
+ * automation tools (UiAutomator / Maestro) to inspect and interact with Lynx
+ * text and view nodes.
  */
 class PlaygroundDebugHooksImpl : PlaygroundDebugHooks {
     override fun onApplicationCreate(application: Application) {
+        registerDebugAccessibilityTrailService()
         SparklingDebugTool.init(
             application,
             SparklingDebugTool.Config(
                 enableJsConsole = true,
                 enableFloatingBall = true,
             ),
+        )
+    }
+
+    private fun registerDebugAccessibilityTrailService() {
+        val lazyA11yKey = LynxEnvKey.ENABLE_LAZY_INIT_A11Y.description
+        LynxServiceCenter.inst().registerService(
+            object : ILynxTrailService {
+                override fun getServiceClass(): Class<out IServiceProvider> = ILynxTrailService::class.java
+
+                override fun stringValueForTrailKey(key: String?): String? =
+                    if (key == lazyA11yKey) "false" else null
+
+                override fun objectValueForTrailKey(key: String?): Any? =
+                    if (key == lazyA11yKey) "false" else null
+
+                override fun getAllValues(): MutableMap<String, Any> =
+                    mutableMapOf(lazyA11yKey to "false")
+            },
         )
     }
 
