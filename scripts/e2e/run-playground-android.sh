@@ -35,24 +35,39 @@ done
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 
+mkdir -p "$ARTIFACTS_DIR"
+
+run_step() {
+  local label="$1"
+  shift
+  local log_file="$ARTIFACTS_DIR/${label}.log"
+  echo "==> [e2e:android] Step: $label"
+  local status=0
+  "$@" 2>&1 | tee "$log_file" || status=${PIPESTATUS[0]}
+  if [[ "$status" -ne 0 ]]; then
+    local tail_msg
+    tail_msg="$(tail -n 20 "$log_file" | tr -s '[:space:]' ' ' | cut -c1-900)"
+    echo "::error::[e2e:android] Step '$label' failed (exit $status): $tail_msg"
+    exit "$status"
+  fi
+}
+
 build_android() {
-  echo "==> [e2e:android] Building workspace CLI and Playground Lynx bundles"
   cd "$ROOT_DIR"
-  pnpm --filter sparkling-app-cli build
-  pnpm --filter sparkling-playground build
+  run_step "build-cli" pnpm --filter sparkling-app-cli build
+  run_step "build-playground" pnpm --filter sparkling-playground build
 
   cd "$PLAYGROUND_DIR"
-  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" autolink --platform android
-  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" build --copy
+  run_step "autolink-android" pnpm exec sparkling-app-cli autolink --platform android
+  run_step "bundle-copy-android" pnpm exec sparkling-app-cli build --copy
 
   if [[ ! -f "$ANDROID_DIR/app/src/main/assets/main.lynx.bundle" ]]; then
     echo "::error::Missing bundled Lynx asset at $ANDROID_DIR/app/src/main/assets/main.lynx.bundle"
     exit 1
   fi
 
-  echo "==> [e2e:android] Assembling Debug APK (sparklingAbiFilters=$ABI_FILTERS)"
   cd "$ANDROID_DIR"
-  SPARKLING_USE_NATIVE_ASSETS=true ./gradlew assembleDebug \
+  run_step "gradle-assemble-debug" env SPARKLING_USE_NATIVE_ASSETS=true ./gradlew assembleDebug \
     "-PsparklingAbiFilters=$ABI_FILTERS" \
     --no-daemon
 
@@ -140,7 +155,7 @@ test_android() {
     --output "$ARTIFACTS_DIR/report.xml" \
     --test-output-dir "$ARTIFACTS_DIR/maestro-output" \
     --debug-output "$ARTIFACTS_DIR/maestro-debug" \
-    "$FLOW_DIR" || test_status=$?
+    "$FLOW_DIR" 2>&1 | tee "$ARTIFACTS_DIR/maestro-stdout.txt" || test_status=${PIPESTATUS[0]}
 
   echo "==> [e2e:android] Collecting post-test artifacts into $ARTIFACTS_DIR"
   adb -s "$device_serial" exec-out screencap -p > "$ARTIFACTS_DIR/final-screen.png" || true
@@ -180,6 +195,11 @@ PY
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
+      local summary
+      summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"
+      echo "::error::Android Maestro output tail: $summary"
+    fi
     echo "::error::Android Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
     exit "$test_status"
   fi

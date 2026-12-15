@@ -36,6 +36,23 @@ done
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
 
+mkdir -p "$ARTIFACTS_DIR"
+
+run_step() {
+  local label="$1"
+  shift
+  local log_file="$ARTIFACTS_DIR/${label}.log"
+  echo "==> [e2e:ios] Step: $label"
+  local status=0
+  "$@" 2>&1 | tee "$log_file" || status=${PIPESTATUS[0]}
+  if [[ "$status" -ne 0 ]]; then
+    local tail_msg
+    tail_msg="$(tail -n 20 "$log_file" | tr -s '[:space:]' ' ' | cut -c1-900)"
+    echo "::error::[e2e:ios] Step '$label' failed (exit $status): $tail_msg"
+    exit "$status"
+  fi
+}
+
 pick_simulator_udid() {
   python3 - "${SPARKLING_IOS_SIMULATOR:-}" <<'PY'
 import json
@@ -117,31 +134,28 @@ resolve_maestro() {
 
 build_ios() {
   local sim_udid="$1"
-  echo "==> [e2e:ios] Building workspace CLI and Playground Lynx bundles"
   cd "$ROOT_DIR"
-  pnpm --filter sparkling-app-cli build
-  pnpm --filter sparkling-playground build
+  run_step "build-cli" pnpm --filter sparkling-app-cli build
+  run_step "build-playground" pnpm --filter sparkling-playground build
 
   cd "$PLAYGROUND_DIR"
-  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" autolink --platform ios
-  node "$ROOT_DIR/packages/sparkling-app-cli/bin.js" build --copy
+  run_step "autolink-ios" pnpm exec sparkling-app-cli autolink --platform ios
+  run_step "bundle-copy-ios" pnpm exec sparkling-app-cli build --copy
 
   if [[ ! -f "$IOS_DIR/LynxResources/main.lynx.bundle" ]]; then
     echo "::error::Missing bundled Lynx asset at $IOS_DIR/LynxResources/main.lynx.bundle"
     exit 1
   fi
 
-  echo "==> [e2e:ios] Installing CocoaPods"
   cd "$IOS_DIR"
   if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
-    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
-    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
+    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
+    run_step "pod-install" env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
   else
-    pod install
+    run_step "pod-install" pod install
   fi
 
-  echo "==> [e2e:ios] Building Xcode workspace ($SCHEME) for simulator $sim_udid"
-  xcodebuild \
+  run_step "xcodebuild" xcodebuild \
     -workspace "$IOS_DIR/SparklingGo.xcworkspace" \
     -scheme "$SCHEME" \
     -configuration Debug \
@@ -205,7 +219,7 @@ test_ios() {
     --output "$ARTIFACTS_DIR/report.xml" \
     --test-output-dir "$ARTIFACTS_DIR/maestro-output" \
     --debug-output "$ARTIFACTS_DIR/maestro-debug" \
-    "$FLOW_DIR" || test_status=$?
+    "$FLOW_DIR" 2>&1 | tee "$ARTIFACTS_DIR/maestro-stdout.txt" || test_status=${PIPESTATUS[0]}
 
   echo "==> [e2e:ios] Collecting post-test artifacts into $ARTIFACTS_DIR"
   xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/final-screen.png" || true
@@ -231,6 +245,11 @@ test_ios() {
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
+      local summary
+      summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"
+      echo "::error::iOS Maestro output tail: $summary"
+    fi
     echo "::error::iOS Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
     exit "$test_status"
   fi
