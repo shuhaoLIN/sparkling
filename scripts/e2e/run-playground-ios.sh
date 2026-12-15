@@ -92,6 +92,7 @@ done
 
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+export MAESTRO_DRIVER_STARTUP_TIMEOUT="${MAESTRO_DRIVER_STARTUP_TIMEOUT:-180000}"
 export COCOAPODS_DISABLE_STATS=1
 
 mkdir -p "$ARTIFACTS_DIR"
@@ -504,24 +505,26 @@ test_ios() {
   CURRENT_STAGE="simctl-boot"
   echo "==> [e2e:ios] Booting simulator $sim_udid"
   if ! xcrun simctl list devices booted | grep -q "$sim_udid"; then
-    run_step "simctl-boot" 180 xcrun simctl boot "$sim_udid"
+    run_step "simctl-boot" 240 xcrun simctl boot "$sim_udid"
   fi
-  run_step "simctl-bootstatus" 240 xcrun simctl bootstatus "$sim_udid"
+  run_step "simctl-bootstatus" 360 xcrun simctl bootstatus "$sim_udid"
+  # Give SpringBoard / installd a moment to settle on headless Intel macOS runners
+  sleep 5
 
-  echo "==> [e2e:ios] Installing $APP_PATH"
-  run_step "simctl-install" 120 xcrun simctl install "$sim_udid" "$APP_PATH"
+  echo "==> [e2e:ios] Installing $APP_PATH ($(du -sh "$APP_PATH" 2>/dev/null | awk '{print $1}' || echo '?'))"
+  run_step "simctl-install" 480 xcrun simctl install "$sim_udid" "$APP_PATH"
 
   echo "==> [e2e:ios] Smoke-launching $APP_ID"
   xcrun simctl terminate "$sim_udid" "$APP_ID" 2>/dev/null || true
-  run_step "simctl-launch" 60 xcrun simctl launch "$sim_udid" "$APP_ID"
-  sleep 5
+  run_step "simctl-launch" 180 xcrun simctl launch "$sim_udid" "$APP_ID"
+  sleep 8
 
   xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/initial-launch.png" || true
 
   CURRENT_STAGE="maestro-test"
   echo "==> [e2e:ios] Running Maestro flows from $FLOW_DIR"
   local test_status=0
-  python3 - 600 "$ARTIFACTS_DIR/maestro-stdout.txt" \
+  python3 - 900 "$ARTIFACTS_DIR/maestro-stdout.txt" \
     "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
     -e "APP_ID=$APP_ID" \
     -e "DOWNLOAD_TEST_URL=$download_test_url" \
