@@ -383,9 +383,10 @@ build_ios() {
     && -d "$IOS_DIR/Pods/Target Support Files/Pods-${SCHEME}" \
     && -f "$IOS_DIR/Podfile.lock" \
     && -f "$IOS_DIR/Pods/Manifest.lock" \
+    && -f "$IOS_DIR/generated/lynx-library/LynxGeneratedLibraryRegistry.h" \
     && "$cached_podfile_sha" == "$podfile_sha" ]] \
     && cmp -s "$IOS_DIR/Podfile.lock" "$IOS_DIR/Pods/Manifest.lock"; then
-    echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile & lockfile unchanged)"
+    echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile, lockfile & generated lynx-library intact)"
   else
     CURRENT_STAGE="pod-install"
     if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then

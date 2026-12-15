@@ -181,6 +181,7 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.2'
+          bundler-cache: true
           working-directory: packages/playground/ios
 
       - name: Cache CocoaPods downloads
@@ -198,9 +199,11 @@ jobs:
           path: |
             packages/playground/ios/Pods
             packages/playground/ios/Podfile.lock
+            packages/playground/ios/generated/lynx-library
             packages/playground/ios/build
-          key: ${{ runner.os }}-${{ runner.arch }}-ios-build-v1-${{ hashFiles('packages/playground/ios/Podfile', 'packages/playground/ios/Gemfile.lock', 'packages/sparkling-sdk/ios/**/*.podspec', 'packages/sparkling-method/ios/**/*.podspec', 'packages/methods/**/ios/**/*.podspec') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-ios-build-v2-${{ hashFiles('packages/playground/ios/Podfile', 'packages/playground/ios/Gemfile.lock', 'packages/sparkling-sdk/ios/**/*.podspec', 'packages/sparkling-method/ios/**/*.podspec', 'packages/methods/**/ios/**/*.podspec') }}
           restore-keys: |
+            ${{ runner.os }}-${{ runner.arch }}-ios-build-v2-
             ${{ runner.os }}-${{ runner.arch }}-ios-build-v1-
 
       - name: Install dependencies
@@ -231,6 +234,7 @@ jobs:
           path: |
             packages/playground/ios/Pods
             packages/playground/ios/Podfile.lock
+            packages/playground/ios/generated/lynx-library
             packages/playground/ios/build
           key: ${{ steps.ios-build-cache.outputs.cache-primary-key }}
 
