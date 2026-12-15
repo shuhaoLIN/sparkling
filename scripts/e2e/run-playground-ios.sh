@@ -229,25 +229,47 @@ build_ios() {
   fi
 
   cd "$IOS_DIR"
-  if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
-    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" 300 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
-    run_step "pod-install" 600 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
-  else
-    run_step "pod-install" 600 pod install
+  local podfile_sha
+  podfile_sha="$(shasum -a 256 Podfile | awk '{print $1}')"
+  local cached_podfile_sha=""
+  if [[ -f "$IOS_DIR/Pods/.e2e-podfile-sha" ]]; then
+    cached_podfile_sha="$(cat "$IOS_DIR/Pods/.e2e-podfile-sha" 2>/dev/null || true)"
   fi
 
-  run_step "xcodebuild" 1200 xcodebuild \
+  if [[ "${SPARKLING_FORCE_POD_INSTALL:-0}" != "1" \
+    && -d "$IOS_DIR/Pods/Target Support Files/Pods-${SCHEME}" \
+    && -f "$IOS_DIR/Podfile.lock" \
+    && -f "$IOS_DIR/Pods/Manifest.lock" \
+    && "$cached_podfile_sha" == "$podfile_sha" ]] \
+    && cmp -s "$IOS_DIR/Podfile.lock" "$IOS_DIR/Pods/Manifest.lock"; then
+    echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile & lockfile unchanged)"
+  else
+    if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
+      BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" 300 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
+      run_step "pod-install" 600 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
+    else
+      run_step "pod-install" 600 pod install
+    fi
+    printf '%s\n' "$podfile_sha" > "$IOS_DIR/Pods/.e2e-podfile-sha"
+  fi
+
+  local xcodebuild_timeout="${XCODEBUILD_TIMEOUT_SECONDS:-3300}"
+  run_step "xcodebuild" "$xcodebuild_timeout" xcodebuild \
     -workspace "$IOS_DIR/SparklingGo.xcworkspace" \
     -scheme "$SCHEME" \
     -configuration Debug \
     -sdk iphonesimulator \
     -derivedDataPath "$DERIVED_DATA" \
     -destination "id=$sim_udid" \
+    COMPILER_INDEX_STORE_ENABLE=NO \
+    DEBUG_INFORMATION_FORMAT=dwarf \
     CODE_SIGN_IDENTITY= \
     CODE_SIGNING_ALLOWED=NO \
     CODE_SIGNING_REQUIRED=NO \
     CODE_SIGN_ENTITLEMENTS= \
     build
+
+  rm -rf "$DERIVED_DATA/Logs" "$DERIVED_DATA/Index.noindex" || true
 
   if [[ ! -d "$APP_PATH" ]]; then
     echo "::error::Built .app not found at $APP_PATH"
