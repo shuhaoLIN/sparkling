@@ -20,7 +20,14 @@ tags:
     timeout: 20000
 - tapOn: "https://picsum.photos/200"
 - inputText: "${DOWNLOAD_TEST_URL}"
+- tapOn: "Download a File"
 - hideKeyboard
+- runFlow:
+    when:
+      platform: Android
+      visible: "Delete"
+    commands:
+      - pressKey: Back
 - scrollUntilVisible:
     element: "^Download$"
     direction: DOWN
@@ -33,11 +40,9 @@ tags:
     direction: DOWN
     timeout: 20000
 - scrollUntilVisible:
-    element: ".*\\.png.*"
-    direction: DOWN
-    timeout: 15000
-- scrollUntilVisible:
     element: "^200$"
     direction: DOWN
     timeout: 15000
 - assertVisible: "httpCode"
+- assertVisible: "filePath"
+- assertVisible: ".*\\.png.*"

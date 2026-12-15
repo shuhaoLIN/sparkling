@@ -131,9 +131,10 @@ test_android() {
   adb -s "$device_serial" install -r -t -g "$APK_PATH"
   adb -s "$device_serial" shell pm grant "$APP_ID" android.permission.READ_MEDIA_IMAGES >/dev/null 2>&1 || true
   adb -s "$device_serial" shell run-as "$APP_ID" rm -rf cache/ >/dev/null 2>&1 || true
+  adb -s "$device_serial" shell rm -rf "/sdcard/Android/data/${APP_ID}/cache" >/dev/null 2>&1 || true
 
   local fixture_port="${E2E_FIXTURE_PORT:-18923}"
-  python3 "$ROOT_DIR/scripts/e2e/fixture-server.py" 0.0.0.0 "$fixture_port" \
+  python3 -u "$ROOT_DIR/scripts/e2e/fixture-server.py" 0.0.0.0 "$fixture_port" \
     > "$ARTIFACTS_DIR/fixture-server.log" 2>&1 &
   local fixture_pid=$!
   trap 'kill "$fixture_pid" 2>/dev/null || true' RETURN
@@ -296,7 +297,7 @@ for fname in ("failed-flow-window.xml", "final-window.xml"):
             b = elem.attrib.get("bounds") or ""
             if txt or desc:
                 items.append(f"{cls}({rid}){b}:text={txt!r},desc={desc!r}")
-        print(f"::warning::Android {fname} nodes ({len(items)}): " + " ; ".join(items[:35])[:950])
+        print(f"::warning::Android {fname} nodes ({len(items)}, tail): " + " ; ".join(items[-20:])[:950])
     except Exception as e:
         print(f"::warning::Failed parsing {fname}: {e}")
 
@@ -339,12 +340,39 @@ if os.path.isfile(lpath):
         print(f"::warning::Android logcat highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950])
 PY
     if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
-      local summary
-      summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"
-      echo "::error::Android Maestro output tail: $summary"
+      python3 - "$ARTIFACTS_DIR/maestro-stdout.txt" "$ARTIFACTS_DIR/report.xml" "${GITHUB_STEP_SUMMARY:-}" <<'PY' || true
+import os, re, sys, xml.etree.ElementTree as ET
+stdout_path, report_path, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = open(stdout_path, "r", encoding="utf-8", errors="replace").read().splitlines()
+tail = re.sub(r"\s+", " ", " ".join(lines[-30:])).strip()
+print(f"::error::Android Maestro output tail: {tail[:900]}")
+if summary_path:
+    with open(summary_path, "a", encoding="utf-8") as sf:
+        sf.write("\n### Android E2E Diagnostics\n\n```\n" + "\n".join(lines[-40:]) + "\n```\n")
+        if os.path.isfile(report_path):
+            sf.write("\n#### JUnit Report\n")
+            try:
+                for tc in ET.parse(report_path).iter("testcase"):
+                    fl = tc.find("failure")
+                    status = "FAIL" if fl is not None else "PASS"
+                    msg = f" — {(fl.text or fl.attrib.get('message') or '').strip()}" if fl is not None else ""
+                    sf.write(f"- [{status}] `{tc.attrib.get('name')}`{msg}\n")
+            except Exception as e:
+                sf.write(f"- Failed to parse report.xml: {e}\n")
+PY
     fi
     echo "::error::Android Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
     exit "$test_status"
+  fi
+
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$ARTIFACTS_DIR/report.xml" ]]; then
+    python3 - "$ARTIFACTS_DIR/report.xml" "$GITHUB_STEP_SUMMARY" <<'PY' || true
+import sys, xml.etree.ElementTree as ET
+with open(sys.argv[2], "a", encoding="utf-8") as sf:
+    sf.write("\n### Android E2E Results (Passed)\n")
+    for tc in ET.parse(sys.argv[1]).iter("testcase"):
+        sf.write(f"- [PASS] `{tc.attrib.get('name')}` ({tc.attrib.get('time', '?')}s)\n")
+PY
   fi
 
   echo "==> [e2e:android] Android Playground E2E passed!"

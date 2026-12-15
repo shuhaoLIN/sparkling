@@ -4,6 +4,7 @@
 # LICENSE file in the root directory of this source tree.
 
 set -euo pipefail
+trap 'rc=$?; echo "::error::[e2e:ios] Script failed at line $LINENO (exit $rc)"' ERR
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLAYGROUND_DIR="$ROOT_DIR/packages/playground"
@@ -369,7 +370,7 @@ test_ios() {
   local marker_file
   marker_file="$(mktemp)"
   local fixture_port="${E2E_FIXTURE_PORT:-18923}"
-  python3 "$ROOT_DIR/scripts/e2e/fixture-server.py" 127.0.0.1 "$fixture_port" \
+  python3 -u "$ROOT_DIR/scripts/e2e/fixture-server.py" 127.0.0.1 "$fixture_port" \
     > "$ARTIFACTS_DIR/fixture-server.log" 2>&1 &
   local fixture_pid=$!
   trap 'rm -f "$marker_file"; kill "$fixture_pid" 2>/dev/null || true' RETURN
@@ -536,7 +537,7 @@ with open(out_path, "wb") as f:
             pass
 PY
 
-    python3 - "$ARTIFACTS_DIR" <<'PY' || true
+    python3 - "$ARTIFACTS_DIR" "${GITHUB_STEP_SUMMARY:-}" <<'PY' || true
 import json
 import os
 import re
@@ -544,11 +545,15 @@ import sys
 import xml.etree.ElementTree as ET
 
 artifacts_dir = sys.argv[1]
+summary_path = sys.argv[2] if len(sys.argv) > 2 else ""
+notes = []
+
 fpath = os.path.join(artifacts_dir, "fixture-server.log")
 if os.path.isfile(fpath):
     flog = re.sub(r"\s+", " ", open(fpath, "r", encoding="utf-8", errors="replace").read()).strip()
     if flog:
         print(f"::warning::iOS fixture-server.log: {flog[:900]}")
+        notes.append(f"- fixture-server.log: `{flog[:900]}`")
 
 rpath = os.path.join(artifacts_dir, "report.xml")
 if os.path.isfile(rpath):
@@ -560,6 +565,7 @@ if os.path.isfile(rpath):
                 fails.append(f"{tc.attrib.get('name')}: {(fl.text or fl.attrib.get('message') or '').strip()}")
         if fails:
             print("::warning::iOS JUnit failures: " + " || ".join(fails)[:950])
+            notes.append("- JUnit failures: " + " ; ".join(fails)[:950])
     except Exception:
         pass
 
@@ -578,9 +584,13 @@ if os.path.isfile(hpath):
             for c in n.get("children") or []:
                 walk(c)
         walk(data)
-        print(f"::warning::iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:40])[:900])
+        msg = f"iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:50])[:900]
+        print(f"::warning::{msg}")
+        notes.append(f"- {msg}")
     except Exception:
-        print(f"::warning::iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+        msg = f"iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900]
+        print(f"::warning::{msg}")
+        notes.append(f"- {msg}")
 
 lpath = os.path.join(artifacts_dir, "ios-app-log.txt")
 if os.path.isfile(lpath):
@@ -590,15 +600,48 @@ if os.path.isfile(lpath):
         if pat.search(line):
             hits.append(line.strip())
     if hits:
-        print(f"::warning::iOS app log highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950])
+        msg = f"iOS app log highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950]
+        print(f"::warning::{msg}")
+        notes.append(f"- {msg}")
+
+if summary_path and notes:
+    with open(summary_path, "a", encoding="utf-8") as sf:
+        sf.write("\n### iOS Failure Notes\n" + "\n".join(notes) + "\n")
 PY
     if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
-      local summary
-      summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"
-      echo "::error::iOS Maestro output tail: $summary"
+      python3 - "$ARTIFACTS_DIR/maestro-stdout.txt" "$ARTIFACTS_DIR/report.xml" "${GITHUB_STEP_SUMMARY:-}" <<'PY' || true
+import os, re, sys, xml.etree.ElementTree as ET
+stdout_path, report_path, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
+lines = open(stdout_path, "r", encoding="utf-8", errors="replace").read().splitlines()
+tail = re.sub(r"\s+", " ", " ".join(lines[-30:])).strip()
+print(f"::error::iOS Maestro output tail: {tail[:900]}")
+if summary_path:
+    with open(summary_path, "a", encoding="utf-8") as sf:
+        sf.write("\n### iOS E2E Diagnostics\n\n```\n" + "\n".join(lines[-40:]) + "\n```\n")
+        if os.path.isfile(report_path):
+            sf.write("\n#### JUnit Report\n")
+            try:
+                for tc in ET.parse(report_path).iter("testcase"):
+                    fl = tc.find("failure")
+                    status = "FAIL" if fl is not None else "PASS"
+                    msg = f" — {(fl.text or fl.attrib.get('message') or '').strip()}" if fl is not None else ""
+                    sf.write(f"- [{status}] `{tc.attrib.get('name')}`{msg}\n")
+            except Exception as e:
+                sf.write(f"- Failed to parse report.xml: {e}\n")
+PY
     fi
     echo "::error::iOS Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
     exit "$test_status"
+  fi
+
+  if [[ -n "${GITHUB_STEP_SUMMARY:-}" && -f "$ARTIFACTS_DIR/report.xml" ]]; then
+    python3 - "$ARTIFACTS_DIR/report.xml" "$GITHUB_STEP_SUMMARY" <<'PY' || true
+import sys, xml.etree.ElementTree as ET
+with open(sys.argv[2], "a", encoding="utf-8") as sf:
+    sf.write("\n### iOS E2E Results (Passed)\n")
+    for tc in ET.parse(sys.argv[1]).iter("testcase"):
+        sf.write(f"- [PASS] `{tc.attrib.get('name')}` ({tc.attrib.get('time', '?')}s)\n")
+PY
   fi
 
   echo "==> [e2e:ios] iOS Playground E2E passed!"
