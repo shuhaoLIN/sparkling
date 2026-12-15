@@ -170,10 +170,17 @@ jobs:
           xcodebuild -version
           xcrun simctl list devices available
 
-      - name: Build and run Playground iOS E2E
+      - name: Build Playground iOS App
+        timeout-minutes: 25
         env:
           BUNDLE_GEMFILE: ${{ github.workspace }}/packages/playground/ios/Gemfile
-        run: bash scripts/e2e/run-playground-ios.sh
+        run: bash scripts/e2e/run-playground-ios.sh --build-only
+
+      - name: Boot iOS Simulator and run Playground E2E
+        timeout-minutes: 15
+        env:
+          BUNDLE_GEMFILE: ${{ github.workspace }}/packages/playground/ios/Gemfile
+        run: bash scripts/e2e/run-playground-ios.sh --test-only
 
       - name: Upload iOS E2E artifacts
         if: always()

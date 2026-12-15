@@ -35,25 +35,80 @@ done
 
 export MAESTRO_CLI_NO_ANALYTICS=1
 export MAESTRO_CLI_ANALYSIS_NOTIFICATION_DISABLED=true
+export COCOAPODS_DISABLE_STATS=1
 
 mkdir -p "$ARTIFACTS_DIR"
 
 run_step() {
   local label="$1"
-  shift
+  local timeout_sec="$2"
+  shift 2
   local log_file="$ARTIFACTS_DIR/${label}.log"
-  echo "==> [e2e:ios] Step: $label"
+  echo "==> [e2e:ios] Step: $label (timeout=${timeout_sec}s)"
   local status=0
-  "$@" 2>&1 | tee "$log_file" || status=${PIPESTATUS[0]}
+  python3 - "$timeout_sec" "$log_file" "$@" <<'PY' || status=$?
+import os
+import signal
+import subprocess
+import sys
+
+timeout_sec = int(sys.argv[1])
+log_path = sys.argv[2]
+cmd = sys.argv[3:]
+
+with open(log_path, "wb") as lf:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+    import threading
+
+    def pump():
+        assert proc.stdout is not None
+        for chunk in iter(lambda: proc.stdout.read(4096), b""):
+            lf.write(chunk)
+            lf.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    try:
+        rc = proc.wait(timeout=timeout_sec)
+        t.join(timeout=5)
+        sys.exit(rc)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        t.join(timeout=5)
+        msg = f"\n[e2e:ios] Step timed out after {timeout_sec}s\n".encode()
+        lf.write(msg)
+        lf.flush()
+        sys.stdout.buffer.write(msg)
+        sys.stdout.buffer.flush()
+        sys.exit(124)
+PY
   if [[ "$status" -ne 0 ]]; then
     local tail_msg
-    tail_msg="$(tail -n 20 "$log_file" | tr -s '[:space:]' ' ' | cut -c1-900)"
+    tail_msg="$(tail -n 25 "$log_file" | tr -s '[:space:]' ' ' | cut -c1-900)"
     echo "::error::[e2e:ios] Step '$label' failed (exit $status): $tail_msg"
     exit "$status"
   fi
 }
 
-pick_simulator_udid() {
+pick_simulator_info() {
   python3 - "${SPARKLING_IOS_SIMULATOR:-}" <<'PY'
 import json
 import re
@@ -61,6 +116,19 @@ import subprocess
 import sys
 
 preferred = sys.argv[1].strip() if len(sys.argv) > 1 else ""
+
+sdk_ver = (0, 0)
+try:
+    sdk_raw = subprocess.check_output(
+        ["xcrun", "--sdk", "iphonesimulator", "--show-sdk-version"],
+        text=True,
+    ).strip()
+    m = re.match(r"(\d+)(?:\.(\d+))?", sdk_raw)
+    if m:
+        sdk_ver = (int(m.group(1)), int(m.group(2) or 0))
+except Exception:
+    pass
+
 raw = subprocess.check_output(
     ["xcrun", "simctl", "list", "devices", "available", "--json"],
     text=True,
@@ -85,7 +153,7 @@ for runtime, devices in data.get("devices", {}).items():
         udid = dev.get("udid", "")
         state = (dev.get("state") or "").lower()
         if preferred and (preferred == udid or preferred == name):
-            print(udid)
+            print(f"{udid}|{name}|{ver[0]}.{ver[1]}")
             sys.exit(0)
         if "iphone" in name.lower():
             candidates.append((state == "booted", ver, name, udid))
@@ -95,10 +163,10 @@ if not candidates:
     sys.exit(1)
 
 preferred_order = [
-    "iPhone 17 Pro",
-    "iPhone 17",
     "iPhone 16 Pro",
     "iPhone 16",
+    "iPhone 17 Pro",
+    "iPhone 17",
     "iPhone 15 Pro",
     "iPhone 15",
     "iPhone 14 Pro",
@@ -112,10 +180,23 @@ def rank(item):
         if label in name:
             pref_idx = idx
             break
-    return (1 if is_booted else 0, ver[0], ver[1], -pref_idx, name)
+    exact_sdk = 1 if (sdk_ver[0] > 0 and ver == sdk_ver) else 0
+    same_major = 1 if (sdk_ver[0] > 0 and ver[0] == sdk_ver[0]) else 0
+    compatible = 1 if (sdk_ver[0] == 0 or ver <= sdk_ver) else 0
+    return (
+        1 if is_booted else 0,
+        exact_sdk,
+        same_major,
+        compatible,
+        ver[0],
+        ver[1],
+        -pref_idx,
+        name,
+    )
 
 candidates.sort(key=rank, reverse=True)
-print(candidates[0][3])
+_, ver, name, udid = candidates[0]
+print(f"{udid}|{name}|{ver[0]}.{ver[1]}")
 PY
 }
 
@@ -135,12 +216,12 @@ resolve_maestro() {
 build_ios() {
   local sim_udid="$1"
   cd "$ROOT_DIR"
-  run_step "build-cli" pnpm --filter sparkling-app-cli build
-  run_step "build-playground" pnpm --filter sparkling-playground build
+  run_step "build-cli" 300 pnpm --filter sparkling-app-cli build
+  run_step "build-playground" 300 pnpm --filter sparkling-playground build
 
   cd "$PLAYGROUND_DIR"
-  run_step "autolink-ios" pnpm exec sparkling-app-cli autolink --platform ios
-  run_step "bundle-copy-ios" pnpm exec sparkling-app-cli build --copy
+  run_step "autolink-ios" 120 pnpm exec sparkling-app-cli autolink --platform ios
+  run_step "bundle-copy-ios" 300 pnpm exec sparkling-app-cli build --copy
 
   if [[ ! -f "$IOS_DIR/LynxResources/main.lynx.bundle" ]]; then
     echo "::error::Missing bundled Lynx asset at $IOS_DIR/LynxResources/main.lynx.bundle"
@@ -149,13 +230,13 @@ build_ios() {
 
   cd "$IOS_DIR"
   if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
-    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
-    run_step "pod-install" env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
+    BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" 300 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
+    run_step "pod-install" 600 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
   else
-    run_step "pod-install" pod install
+    run_step "pod-install" 600 pod install
   fi
 
-  run_step "xcodebuild" xcodebuild \
+  run_step "xcodebuild" 1200 xcodebuild \
     -workspace "$IOS_DIR/SparklingGo.xcworkspace" \
     -scheme "$SCHEME" \
     -configuration Debug \
@@ -195,31 +276,83 @@ test_ios() {
 
   echo "==> [e2e:ios] Booting simulator $sim_udid"
   if ! xcrun simctl list devices booted | grep -q "$sim_udid"; then
-    xcrun simctl boot "$sim_udid"
+    run_step "simctl-boot" 180 xcrun simctl boot "$sim_udid"
   fi
-  xcrun simctl bootstatus "$sim_udid"
+  run_step "simctl-bootstatus" 240 xcrun simctl bootstatus "$sim_udid"
 
   echo "==> [e2e:ios] Installing $APP_PATH"
-  xcrun simctl install "$sim_udid" "$APP_PATH"
+  run_step "simctl-install" 120 xcrun simctl install "$sim_udid" "$APP_PATH"
 
   echo "==> [e2e:ios] Smoke-launching $APP_ID"
   xcrun simctl terminate "$sim_udid" "$APP_ID" 2>/dev/null || true
-  xcrun simctl launch "$sim_udid" "$APP_ID"
+  run_step "simctl-launch" 60 xcrun simctl launch "$sim_udid" "$APP_ID"
   sleep 5
 
   xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/initial-launch.png" || true
-  "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" hierarchy \
-    > "$ARTIFACTS_DIR/initial-maestro-hierarchy.json" 2>&1 || true
 
   echo "==> [e2e:ios] Running Maestro flows from $FLOW_DIR"
   local test_status=0
-  "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
+  python3 - 600 "$ARTIFACTS_DIR/maestro-stdout.txt" \
+    "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" test \
     -e "APP_ID=$APP_ID" \
     --format junit \
     --output "$ARTIFACTS_DIR/report.xml" \
     --test-output-dir "$ARTIFACTS_DIR/maestro-output" \
     --debug-output "$ARTIFACTS_DIR/maestro-debug" \
-    "$FLOW_DIR" 2>&1 | tee "$ARTIFACTS_DIR/maestro-stdout.txt" || test_status=${PIPESTATUS[0]}
+    "$FLOW_DIR" <<'PY' || test_status=$?
+import os
+import signal
+import subprocess
+import sys
+import threading
+
+timeout_sec = int(sys.argv[1])
+log_path = sys.argv[2]
+cmd = sys.argv[3:]
+
+with open(log_path, "wb") as lf:
+    proc = subprocess.Popen(
+        cmd,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        start_new_session=True,
+    )
+
+    def pump():
+        assert proc.stdout is not None
+        for chunk in iter(lambda: proc.stdout.read(4096), b""):
+            lf.write(chunk)
+            lf.flush()
+            sys.stdout.buffer.write(chunk)
+            sys.stdout.buffer.flush()
+
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    try:
+        rc = proc.wait(timeout=timeout_sec)
+        t.join(timeout=5)
+        sys.exit(rc)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(proc.pid, signal.SIGKILL)
+            except OSError:
+                pass
+        t.join(timeout=5)
+        msg = f"\n[e2e:ios] Maestro timed out after {timeout_sec}s\n".encode()
+        lf.write(msg)
+        lf.flush()
+        sys.stdout.buffer.write(msg)
+        sys.stdout.buffer.flush()
+        sys.exit(124)
+PY
 
   echo "==> [e2e:ios] Collecting post-test artifacts into $ARTIFACTS_DIR"
   xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/final-screen.png" || true
@@ -245,17 +378,32 @@ test_ios() {
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    python3 - 60 "$ARTIFACTS_DIR/final-maestro-hierarchy.json" \
+      "$maestro_cmd" --no-ansi --platform ios --device "$sim_udid" hierarchy <<'PY' || true
+import os, signal, subprocess, sys
+timeout_sec, out_path, cmd = int(sys.argv[1]), sys.argv[2], sys.argv[3:]
+with open(out_path, "wb") as f:
+    p = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT, start_new_session=True)
+    try:
+        p.wait(timeout=timeout_sec)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+PY
+
     python3 - "$ARTIFACTS_DIR" <<'PY' || true
+import json
 import os
 import re
 import sys
 
 artifacts_dir = sys.argv[1]
-hpath = os.path.join(artifacts_dir, "initial-maestro-hierarchy.json")
+hpath = os.path.join(artifacts_dir, "final-maestro-hierarchy.json")
 if os.path.isfile(hpath):
     raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()
     try:
-        import json
         data = json.loads(raw)
         texts = []
         def walk(n):
@@ -269,7 +417,7 @@ if os.path.isfile(hpath):
         walk(data)
         print(f"::warning::iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:40])[:900])
     except Exception:
-        print(f"::warning::iOS initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+        print(f"::warning::iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
 
 lpath = os.path.join(artifacts_dir, "ios-app-log.txt")
 if os.path.isfile(lpath):
@@ -293,8 +441,9 @@ PY
   echo "==> [e2e:ios] iOS Playground E2E passed!"
 }
 
-SIM_UDID="$(pick_simulator_udid)"
-echo "==> [e2e:ios] Selected simulator: $SIM_UDID"
+SIM_INFO="$(pick_simulator_info)"
+IFS='|' read -r SIM_UDID SIM_NAME SIM_RUNTIME <<< "$SIM_INFO"
+echo "==> [e2e:ios] Selected simulator: $SIM_NAME (iOS $SIM_RUNTIME) [$SIM_UDID]"
 
 case "$MODE" in
   build) build_ios "$SIM_UDID" ;;
