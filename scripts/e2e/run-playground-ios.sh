@@ -10,6 +10,8 @@ LAST_ERR_LINE="0"
 ERROR_EMITTED="0"
 CLEANUP_MARKER_FILE=""
 CLEANUP_FIXTURE_PID=""
+CLEANUP_PBX_BACKUP=""
+CLEANUP_PBX_ORIG=""
 
 on_err() {
   LAST_ERR_LINE="${BASH_LINENO[0]:-$LINENO}"
@@ -18,6 +20,10 @@ on_err() {
 on_exit() {
   local rc=$?
   set +e
+  if [[ -n "$CLEANUP_PBX_BACKUP" && -f "$CLEANUP_PBX_BACKUP" && -n "$CLEANUP_PBX_ORIG" ]]; then
+    cp "$CLEANUP_PBX_BACKUP" "$CLEANUP_PBX_ORIG" 2>/dev/null || true
+    rm -f "$CLEANUP_PBX_BACKUP" 2>/dev/null || true
+  fi
   if [[ -n "$CLEANUP_MARKER_FILE" ]]; then
     rm -f "$CLEANUP_MARKER_FILE" 2>/dev/null || true
   fi
@@ -380,23 +386,6 @@ build_ios() {
     && "$cached_podfile_sha" == "$podfile_sha" ]] \
     && cmp -s "$IOS_DIR/Podfile.lock" "$IOS_DIR/Pods/Manifest.lock"; then
     echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile & lockfile unchanged)"
-    # When static linkage produces no dynamic pod frameworks, `pod install` omits
-    # Pods-${SCHEME}-frameworks.sh and removes the [CP] Embed Pods Frameworks phase
-    # from project.pbxproj. Reusing cached Pods/ against a fresh git checkout of
-    # project.pbxproj therefore needs matching no-op filelists/script when absent.
-    local support_dir="$IOS_DIR/Pods/Target Support Files/Pods-${SCHEME}"
-    local fw_script="$support_dir/Pods-${SCHEME}-frameworks.sh"
-    local fw_in="$support_dir/Pods-${SCHEME}-frameworks-Debug-input-files.xcfilelist"
-    local fw_out="$support_dir/Pods-${SCHEME}-frameworks-Debug-output-files.xcfilelist"
-    if [[ ! -f "$fw_in" || ! -f "$fw_out" ]]; then
-      echo "==> [e2e:ios] Provisioning no-op [CP] Embed Pods Frameworks files for cached static Pods"
-      if [[ ! -f "$fw_script" ]]; then
-        printf '#!/bin/sh\nexit 0\n' > "$fw_script"
-        chmod +x "$fw_script"
-      fi
-      [[ -f "$fw_in" ]] || : > "$fw_in"
-      [[ -f "$fw_out" ]] || : > "$fw_out"
-    fi
   else
     CURRENT_STAGE="pod-install"
     if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
@@ -407,6 +396,50 @@ build_ios() {
     fi
     printf '%s\n' "$podfile_sha" > "$IOS_DIR/Pods/.e2e-podfile-sha"
   fi
+
+  # Reconcile project.pbxproj [CP] filelist references against Pods/Target Support Files
+  # so cached static-linkage Pods (where CocoaPods omits *-frameworks-*.xcfilelist and
+  # *-frameworks.sh) build cleanly against a fresh git checkout of project.pbxproj.
+  CURRENT_STAGE="sync-pbxproj"
+  local pbx_path="$IOS_DIR/SparklingGo.xcodeproj/project.pbxproj"
+  local pbx_bak
+  pbx_bak="$(mktemp)"
+  cp "$pbx_path" "$pbx_bak"
+  CLEANUP_PBX_BACKUP="$pbx_bak"
+  CLEANUP_PBX_ORIG="$pbx_path"
+  python3 - "$pbx_path" "$IOS_DIR/Pods" "$SCHEME" <<'PY'
+import os, re, sys
+
+pbx_path, pods_root, scheme = sys.argv[1], sys.argv[2], sys.argv[3]
+content = open(pbx_path, "r", encoding="utf-8").read()
+removed = []
+
+xc_pat = re.compile(r'^[ \t]*"\$\{PODS_ROOT\}/([^"]+\.xcfilelist)",\n', re.M)
+def drop_missing_xc(m):
+    rel = m.group(1).replace("${CONFIGURATION}", "Debug")
+    full = os.path.join(pods_root, rel)
+    if not os.path.isfile(full) or os.path.getsize(full) == 0:
+        removed.append(rel)
+        return ""
+    return m.group(0)
+
+updated = xc_pat.sub(drop_missing_xc, content)
+
+fw_rel = f"Target Support Files/Pods-{scheme}/Pods-{scheme}-frameworks.sh"
+fw_full = os.path.join(pods_root, fw_rel)
+if not os.path.isfile(fw_full):
+    needle = f'shellScript = "\\"${{PODS_ROOT}}/{fw_rel}\\"\\n";'
+    if needle in updated:
+        updated = updated.replace(needle, 'shellScript = "exit 0\\n";')
+        removed.append(fw_rel)
+
+if updated != content:
+    with open(pbx_path, "w", encoding="utf-8") as f:
+        f.write(updated)
+    print(f"==> [e2e:ios] Reconciled {len(removed)} absent Pods phase ref(s) in project.pbxproj: {', '.join(removed)}")
+else:
+    print("==> [e2e:ios] All Pods filelist references in project.pbxproj exist on disk")
+PY
 
   CURRENT_STAGE="ensure-sparkling-macro"
   ensure_sparkling_macro_host_arch
