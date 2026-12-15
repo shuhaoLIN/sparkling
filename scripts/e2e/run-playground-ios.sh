@@ -3,8 +3,58 @@
 # Licensed under the Apache License Version 2.0 that can be found in the
 # LICENSE file in the root directory of this source tree.
 
-set -euo pipefail
-trap 'rc=$?; echo "::error::[e2e:ios] Script failed at line $LINENO (exit $rc)"' ERR
+set -Eeuo pipefail
+
+CURRENT_STAGE="init"
+LAST_ERR_LINE="0"
+ERROR_EMITTED="0"
+CLEANUP_MARKER_FILE=""
+CLEANUP_FIXTURE_PID=""
+
+on_err() {
+  LAST_ERR_LINE="${BASH_LINENO[0]:-$LINENO}"
+}
+
+on_exit() {
+  local rc=$?
+  set +e
+  if [[ -n "$CLEANUP_MARKER_FILE" ]]; then
+    rm -f "$CLEANUP_MARKER_FILE" 2>/dev/null || true
+  fi
+  if [[ -n "$CLEANUP_FIXTURE_PID" ]]; then
+    kill "$CLEANUP_FIXTURE_PID" 2>/dev/null || true
+  fi
+  if [[ "$rc" -ne 0 && "$ERROR_EMITTED" != "1" ]]; then
+    local log_tail=""
+    if [[ -n "${ARTIFACTS_DIR:-}" && -d "${ARTIFACTS_DIR:-}" ]]; then
+      log_tail="$(python3 - "$ARTIFACTS_DIR" <<'PY' 2>/dev/null || true
+import glob, os, re, sys
+d = sys.argv[1]
+files = sorted(
+    glob.glob(os.path.join(d, "*.log")) + glob.glob(os.path.join(d, "*.txt")),
+    key=lambda p: os.path.getmtime(p),
+    reverse=True,
+)
+parts = []
+for p in files[:3]:
+    try:
+        lines = open(p, "r", encoding="utf-8", errors="replace").read().splitlines()
+        tail = " | ".join(l.strip() for l in lines[-12:] if l.strip())
+        tail = re.sub(r"[^\x20-\x7e]+", " ", tail)
+        tail = re.sub(r"\s+", " ", tail).strip()
+        parts.append(f"{os.path.basename(p)}({len(lines)}L): {tail[:260]}")
+    except Exception:
+        pass
+print(" ; ".join(parts)[:850])
+PY
+)"
+    fi
+    echo "::error::[e2e:ios] Exited with code $rc at stage '$CURRENT_STAGE' (line $LAST_ERR_LINE). Logs: $log_tail"
+  fi
+}
+
+trap on_err ERR
+trap on_exit EXIT
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 PLAYGROUND_DIR="$ROOT_DIR/packages/playground"
@@ -44,6 +94,7 @@ run_step() {
   local label="$1"
   local timeout_sec="$2"
   shift 2
+  CURRENT_STAGE="step:$label"
   local log_file="$ARTIFACTS_DIR/${label}.log"
   echo "==> [e2e:ios] Step: $label (timeout=${timeout_sec}s)"
   local status=0
@@ -102,16 +153,18 @@ with open(log_path, "wb") as lf:
         sys.exit(124)
 PY
   if [[ "$status" -ne 0 ]]; then
-    local err_summary
-    err_summary="$(python3 - "$log_file" <<'PY'
+    local err_summary=""
+    err_summary="$(python3 - "$log_file" <<'PY' 2>/dev/null || true
 import re, sys
 lines = open(sys.argv[1], "r", encoding="utf-8", errors="replace").splitlines()
 err_pat = re.compile(r"(?:\berror:|fatal error:|BUILD FAILED|Bad CPU type|Undefined symbols|Command .* failed)", re.I)
 hits = [l.strip() for l in lines if err_pat.search(l)]
 selected = hits[-15:] if hits else [l.strip() for l in lines[-25:]]
-print(re.sub(r"\s+", " ", " | ".join(selected))[:950])
+out = re.sub(r"[^\x20-\x7e]+", " ", " | ".join(selected))
+print(re.sub(r"\s+", " ", out).strip()[:900])
 PY
 )"
+    ERROR_EMITTED="1"
     echo "::error::[e2e:ios] Step '$label' failed (exit $status): $err_summary"
     exit "$status"
   fi
@@ -297,10 +350,12 @@ build_ios() {
   run_step "bundle-copy-ios" 300 pnpm exec sparkling-app-cli build --copy
 
   if [[ ! -f "$IOS_DIR/LynxResources/main.lynx.bundle" ]]; then
+    ERROR_EMITTED="1"
     echo "::error::Missing bundled Lynx asset at $IOS_DIR/LynxResources/main.lynx.bundle"
     exit 1
   fi
 
+  CURRENT_STAGE="pod-check"
   cd "$IOS_DIR"
   local podfile_sha
   podfile_sha="$(shasum -a 256 Podfile | awk '{print $1}')"
@@ -317,6 +372,7 @@ build_ios() {
     && cmp -s "$IOS_DIR/Podfile.lock" "$IOS_DIR/Pods/Manifest.lock"; then
     echo "==> [e2e:ios] Reusing cached CocoaPods installation (Podfile & lockfile unchanged)"
   else
+    CURRENT_STAGE="pod-install"
     if [[ -f "$BUNDLE_GEMFILE" ]] && command -v bundle >/dev/null 2>&1; then
       BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle check || run_step "bundle-install" 300 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle install
       run_step "pod-install" 600 env BUNDLE_GEMFILE="$BUNDLE_GEMFILE" bundle exec pod install
@@ -326,6 +382,7 @@ build_ios() {
     printf '%s\n' "$podfile_sha" > "$IOS_DIR/Pods/.e2e-podfile-sha"
   fi
 
+  CURRENT_STAGE="ensure-sparkling-macro"
   ensure_sparkling_macro_host_arch
 
   local xcodebuild_timeout="${XCODEBUILD_TIMEOUT_SECONDS:-3300}"
@@ -344,9 +401,11 @@ build_ios() {
     CODE_SIGN_ENTITLEMENTS= \
     build
 
+  CURRENT_STAGE="verify-app-bundle"
   rm -rf "$DERIVED_DATA/Logs" "$DERIVED_DATA/Index.noindex" || true
 
   if [[ ! -d "$APP_PATH" ]]; then
+    ERROR_EMITTED="1"
     echo "::error::Built .app not found at $APP_PATH"
     exit 1
   fi
@@ -355,11 +414,13 @@ build_ios() {
 
 test_ios() {
   local sim_udid="$1"
+  CURRENT_STAGE="test-init"
   mkdir -p "$ARTIFACTS_DIR"
   local maestro_cmd
   maestro_cmd="$(resolve_maestro)"
 
   if [[ ! -d "$APP_PATH" ]]; then
+    ERROR_EMITTED="1"
     echo "::error::Built .app not found at $APP_PATH. Run with --build-only first."
     exit 1
   fi
@@ -367,17 +428,20 @@ test_ios() {
   echo "==> [e2e:ios] Using simulator UDID: $sim_udid"
   echo "==> [e2e:ios] Using Maestro: $("$maestro_cmd" --version 2>/dev/null || echo "$maestro_cmd")"
 
+  CURRENT_STAGE="fixture-server"
   local marker_file
   marker_file="$(mktemp)"
+  CLEANUP_MARKER_FILE="$marker_file"
   local fixture_port="${E2E_FIXTURE_PORT:-18923}"
   python3 -u "$ROOT_DIR/scripts/e2e/fixture-server.py" 127.0.0.1 "$fixture_port" \
     > "$ARTIFACTS_DIR/fixture-server.log" 2>&1 &
   local fixture_pid=$!
-  trap 'rm -f "$marker_file"; kill "$fixture_pid" 2>/dev/null || true' RETURN
+  CLEANUP_FIXTURE_PID="$fixture_pid"
   sleep 1
   local download_test_url="${DOWNLOAD_TEST_URL:-http://127.0.0.1:${fixture_port}/sample.png}"
   echo "==> [e2e:ios] Local fixture server running (PID=$fixture_pid, url=$download_test_url)"
 
+  CURRENT_STAGE="simctl-boot"
   echo "==> [e2e:ios] Booting simulator $sim_udid"
   if ! xcrun simctl list devices booted | grep -q "$sim_udid"; then
     run_step "simctl-boot" 180 xcrun simctl boot "$sim_udid"
@@ -394,6 +458,7 @@ test_ios() {
 
   xcrun simctl io "$sim_udid" screenshot "$ARTIFACTS_DIR/initial-launch.png" || true
 
+  CURRENT_STAGE="maestro-test"
   echo "==> [e2e:ios] Running Maestro flows from $FLOW_DIR"
   local test_status=0
   python3 - 600 "$ARTIFACTS_DIR/maestro-stdout.txt" \
@@ -548,12 +613,16 @@ artifacts_dir = sys.argv[1]
 summary_path = sys.argv[2] if len(sys.argv) > 2 else ""
 notes = []
 
+def emit_warn(msg):
+    clean = re.sub(r"\s+", " ", re.sub(r"[^\x20-\x7e]+", " ", msg)).strip()
+    print(f"::warning::{clean[:950]}")
+    notes.append(f"- {clean[:950]}")
+
 fpath = os.path.join(artifacts_dir, "fixture-server.log")
 if os.path.isfile(fpath):
     flog = re.sub(r"\s+", " ", open(fpath, "r", encoding="utf-8", errors="replace").read()).strip()
     if flog:
-        print(f"::warning::iOS fixture-server.log: {flog[:900]}")
-        notes.append(f"- fixture-server.log: `{flog[:900]}`")
+        emit_warn(f"iOS fixture-server.log: {flog[:900]}")
 
 rpath = os.path.join(artifacts_dir, "report.xml")
 if os.path.isfile(rpath):
@@ -564,8 +633,7 @@ if os.path.isfile(rpath):
             for fl in tc.findall("failure"):
                 fails.append(f"{tc.attrib.get('name')}: {(fl.text or fl.attrib.get('message') or '').strip()}")
         if fails:
-            print("::warning::iOS JUnit failures: " + " || ".join(fails)[:950])
-            notes.append("- JUnit failures: " + " ; ".join(fails)[:950])
+            emit_warn("iOS JUnit failures: " + " || ".join(fails)[:950])
     except Exception:
         pass
 
@@ -584,13 +652,9 @@ if os.path.isfile(hpath):
             for c in n.get("children") or []:
                 walk(c)
         walk(data)
-        msg = f"iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:50])[:900]
-        print(f"::warning::{msg}")
-        notes.append(f"- {msg}")
+        emit_warn(f"iOS maestro hierarchy texts ({len(texts)}): " + " ; ".join(texts[:50])[:900])
     except Exception:
-        msg = f"iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900]
-        print(f"::warning::{msg}")
-        notes.append(f"- {msg}")
+        emit_warn(f"iOS final-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
 
 lpath = os.path.join(artifacts_dir, "ios-app-log.txt")
 if os.path.isfile(lpath):
@@ -600,9 +664,7 @@ if os.path.isfile(lpath):
         if pat.search(line):
             hits.append(line.strip())
     if hits:
-        msg = f"iOS app log highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950]
-        print(f"::warning::{msg}")
-        notes.append(f"- {msg}")
+        emit_warn(f"iOS app log highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950])
 
 if summary_path and notes:
     with open(summary_path, "a", encoding="utf-8") as sf:
@@ -613,7 +675,8 @@ PY
 import os, re, sys, xml.etree.ElementTree as ET
 stdout_path, report_path, summary_path = sys.argv[1], sys.argv[2], sys.argv[3]
 lines = open(stdout_path, "r", encoding="utf-8", errors="replace").read().splitlines()
-tail = re.sub(r"\s+", " ", " ".join(lines[-30:])).strip()
+tail = re.sub(r"[^\x20-\x7e]+", " ", " ".join(lines[-30:]))
+tail = re.sub(r"\s+", " ", tail).strip()
 print(f"::error::iOS Maestro output tail: {tail[:900]}")
 if summary_path:
     with open(summary_path, "a", encoding="utf-8") as sf:
@@ -630,6 +693,7 @@ if summary_path:
                 sf.write(f"- Failed to parse report.xml: {e}\n")
 PY
     fi
+    ERROR_EMITTED="1"
     echo "::error::iOS Playground E2E failed (exit $test_status). Artifacts: $ARTIFACTS_DIR"
     exit "$test_status"
   fi
@@ -647,6 +711,7 @@ PY
   echo "==> [e2e:ios] iOS Playground E2E passed!"
 }
 
+CURRENT_STAGE="pick-simulator"
 SIM_INFO="$(pick_simulator_info)"
 IFS='|' read -r SIM_UDID SIM_NAME SIM_RUNTIME <<< "$SIM_INFO"
 echo "==> [e2e:ios] Selected simulator: $SIM_NAME (iOS $SIM_RUNTIME) [$SIM_UDID]"
