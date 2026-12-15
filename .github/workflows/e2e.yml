@@ -118,7 +118,7 @@ jobs:
 
   e2e-playground-ios:
     name: E2E Playground (iOS)
-    runs-on: macos-latest
+    runs-on: macos-15-intel
     timeout-minutes: 60
     if: github.event_name != 'workflow_dispatch' || inputs.platform == 'all' || inputs.platform == 'ios'
     steps:
@@ -146,7 +146,6 @@ jobs:
         uses: ruby/setup-ruby@v1
         with:
           ruby-version: '3.2'
-          bundler-cache: true
           working-directory: packages/playground/ios
 
       - name: Cache CocoaPods downloads
