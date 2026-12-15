@@ -245,6 +245,27 @@ test_ios() {
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    python3 - "$ARTIFACTS_DIR" <<'PY' || true
+import os
+import re
+import sys
+
+artifacts_dir = sys.argv[1]
+hpath = os.path.join(artifacts_dir, "initial-maestro-hierarchy.json")
+if os.path.isfile(hpath):
+    raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()
+    print(f"::warning::iOS initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+
+lpath = os.path.join(artifacts_dir, "ios-app-log.txt")
+if os.path.isfile(lpath):
+    hits = []
+    pat = re.compile(r"Lynx|Sparkling|Hybrid|Template|lynx\.bundle|error|exception|fail", re.I)
+    for line in open(lpath, "r", encoding="utf-8", errors="replace"):
+        if pat.search(line):
+            hits.append(line.strip())
+    if hits:
+        print(f"::warning::iOS app log highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950])
+PY
     if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
       local summary
       summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"

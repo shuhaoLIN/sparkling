@@ -195,6 +195,63 @@ PY
   fi
 
   if [[ "$test_status" -ne 0 ]]; then
+    python3 - "$ARTIFACTS_DIR" "$device_serial" <<'PY' || true
+import json
+import os
+import re
+import subprocess
+import sys
+import xml.etree.ElementTree as ET
+
+artifacts_dir, serial = sys.argv[1], sys.argv[2]
+
+try:
+    focus = subprocess.check_output(
+        ["adb", "-s", serial, "shell", "dumpsys", "window", "displays"],
+        text=True,
+        stderr=subprocess.DEVNULL,
+    )
+    focus_lines = [l.strip() for l in focus.splitlines() if "mCurrentFocus" in l or "mFocusedApp" in l][:4]
+    if focus_lines:
+        print("::warning::Android focused window: " + " | ".join(focus_lines))
+except Exception:
+    pass
+
+for fname in ("initial-window.xml", "final-window.xml"):
+    fpath = os.path.join(artifacts_dir, fname)
+    if not os.path.isfile(fpath):
+        continue
+    try:
+        tree = ET.parse(fpath)
+        items = []
+        for elem in tree.iter("node"):
+            txt = (elem.attrib.get("text") or "").strip()
+            desc = (elem.attrib.get("content-desc") or "").strip()
+            cls = (elem.attrib.get("class") or "").split(".")[-1]
+            rid = (elem.attrib.get("resource-id") or "").split("/")[-1]
+            if txt or desc:
+                items.append(f"{cls}({rid}):text={txt!r},desc={desc!r}")
+            elif cls in ("LynxView", "SimpleLynxKitView", "WebView", "TextView", "Button", "FrameLayout") and rid:
+                items.append(f"{cls}({rid})")
+        print(f"::warning::Android {fname} nodes ({len(items)}): " + " ; ".join(items[:25])[:900])
+    except Exception as e:
+        print(f"::warning::Failed parsing {fname}: {e}")
+
+hpath = os.path.join(artifacts_dir, "initial-maestro-hierarchy.json")
+if os.path.isfile(hpath):
+    raw = open(hpath, "r", encoding="utf-8", errors="replace").read().strip()
+    print(f"::warning::Android initial-maestro-hierarchy ({len(raw)}B): " + re.sub(r"\s+", " ", raw)[:900])
+
+lpath = os.path.join(artifacts_dir, "logcat.txt")
+if os.path.isfile(lpath):
+    hits = []
+    pat = re.compile(r"Lynx|Sparkling|Hybrid|UnsatisfiedLink|dlopen|Template|lynx\.bundle|sparkling\.playground|AndroidRuntime|ERROR|Exception", re.I)
+    for line in open(lpath, "r", encoding="utf-8", errors="replace"):
+        if pat.search(line):
+            hits.append(line.strip())
+    if hits:
+        print(f"::warning::Android logcat highlights ({len(hits)} hits, last 12): " + " || ".join(hits[-12:])[:950])
+PY
     if [[ -f "$ARTIFACTS_DIR/maestro-stdout.txt" ]]; then
       local summary
       summary="$(tail -n 25 "$ARTIFACTS_DIR/maestro-stdout.txt" | tr -s '[:space:]' ' ' | cut -c1-800)"
