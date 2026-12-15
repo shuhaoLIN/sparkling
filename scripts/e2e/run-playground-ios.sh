@@ -15,7 +15,7 @@ APP_ID="com.sparkling.playground"
 FLOW_DIR="${E2E_FLOW_DIR:-$ROOT_DIR/e2e/flows/playground}"
 ARTIFACTS_DIR="${E2E_ARTIFACTS_DIR:-$ROOT_DIR/.e2e-artifacts/playground-ios}"
 MAESTRO_BIN="${MAESTRO_BIN:-${HOME}/.maestro/bin/maestro}"
-BUNDLE_GEMFILE="${BUNDLE_GEMFILE:-$ROOT_DIR/Gemfile}"
+BUNDLE_GEMFILE="${BUNDLE_GEMFILE:-$IOS_DIR/Gemfile}"
 
 MODE="all"
 for arg in "$@"; do

@@ -122,6 +122,9 @@ test_android() {
   fi
 
   adb -s "$device_serial" wait-for-device
+  adb -s "$device_serial" shell settings put secure anr_show_background 0 >/dev/null 2>&1 || true
+  adb -s "$device_serial" shell wm dismiss-keyguard >/dev/null 2>&1 || true
+  adb -s "$device_serial" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS >/dev/null 2>&1 || true
   adb -s "$device_serial" logcat -c || true
 
   echo "==> [e2e:android] Installing $APK_PATH"
