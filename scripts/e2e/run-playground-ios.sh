@@ -142,14 +142,34 @@ ensure_sparkling_macro_host_arch() {
   echo "==> [e2e:ios] Rebuilding SparklingMacro compiler plugin for host arch ($host_arch)..."
   (
     cd "$macro_dir"
-    run_step "build-sparkling-macro" 600 swift build -c release --target SparklingMacrosImpl
+    run_step "build-sparkling-macro" 900 swift build -c release --target SparklingMacrosImpl
   )
-  local built_bin="$macro_dir/.build/release/SparklingMacrosImpl"
-  if [[ ! -f "$built_bin" ]]; then
-    built_bin="$(find "$macro_dir/.build" -path '*/release/SparklingMacrosImpl' -type f | head -n 1 || true)"
+  local bin_dir
+  bin_dir="$(cd "$macro_dir" && swift build -c release --show-bin-path 2>/dev/null || echo "$macro_dir/.build/release")"
+  local built_bin=""
+  for cand in \
+    "$bin_dir/SparklingMacrosImpl-tool" \
+    "$bin_dir/SparklingMacrosImpl" \
+    "$macro_dir/.build/release/SparklingMacrosImpl-tool" \
+    "$macro_dir/.build/release/SparklingMacrosImpl"
+  do
+    if [[ -f "$cand" ]] && file "$cand" 2>/dev/null | grep -q "Mach-O.*executable"; then
+      built_bin="$cand"
+      break
+    fi
+  done
+  if [[ -z "$built_bin" ]]; then
+    while IFS= read -r cand; do
+      if [[ -f "$cand" ]] && file "$cand" 2>/dev/null | grep -q "Mach-O.*executable"; then
+        built_bin="$cand"
+        break
+      fi
+    done < <(find "$macro_dir/.build" -path '*/release/*' -type f -name 'SparklingMacro*' 2>/dev/null || true)
   fi
   if [[ -z "$built_bin" || ! -f "$built_bin" ]]; then
-    echo "::error::Failed to locate built SparklingMacrosImpl binary for $host_arch"
+    local listing
+    listing="$(ls -la "$bin_dir" 2>&1 | tr -s '[:space:]' ' ' | cut -c1-600 || true)"
+    echo "::error::Failed to locate built SparklingMacrosImpl executable for $host_arch in $bin_dir: $listing"
     exit 1
   fi
   mkdir -p "$DERIVED_DATA"
@@ -157,7 +177,7 @@ ensure_sparkling_macro_host_arch() {
   chmod +x "$cached_bin"
   cp "$built_bin" "$macro_bin"
   chmod +x "$macro_bin"
-  echo "==> [e2e:ios] Built and installed $host_arch SparklingMacro binary ($(lipo -archs "$macro_bin"))"
+  echo "==> [e2e:ios] Built and installed $host_arch SparklingMacro binary from $built_bin ($(lipo -archs "$macro_bin"))"
 }
 
 pick_simulator_info() {

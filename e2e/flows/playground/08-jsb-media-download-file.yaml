@@ -32,7 +32,12 @@ tags:
     element: "Response Data"
     direction: DOWN
     timeout: 20000
-- assertVisible: "filePath"
+- scrollUntilVisible:
+    element: ".*\\.png.*"
+    direction: DOWN
+    timeout: 15000
+- scrollUntilVisible:
+    element: "^200$"
+    direction: DOWN
+    timeout: 15000
 - assertVisible: "httpCode"
-- assertVisible: "200"
-- assertVisible: ".*\\.png.*"

@@ -16,9 +16,18 @@ tags:
     centerElement: true
 - tapOn: "Download & Save"
 - extendedWaitUntil:
-    visible: "saveDataURL"
+    visible: "Download a File"
     timeout: 20000
-- tapOn: "saveDataURL"
+- waitForAnimationToEnd:
+    timeout: 3000
+- repeat:
+    while:
+      notVisible: "Save Base64 Data"
+    times: 3
+    commands:
+      - tapOn: "saveDataURL"
+      - waitForAnimationToEnd:
+          timeout: 2000
 - extendedWaitUntil:
     visible: "Save Base64 Data"
     timeout: 15000
@@ -40,5 +49,8 @@ tags:
     element: "Saved File"
     direction: DOWN
     timeout: 20000
+- scrollUntilVisible:
+    element: ".*test-image\\.png.*"
+    direction: DOWN
+    timeout: 15000
 - assertVisible: "filePath"
-- assertVisible: ".*test-image\\.png.*"
