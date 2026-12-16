@@ -5,6 +5,7 @@ on:
   push:
     branches:
       - main
+      - 'ci/e2e**'
   workflow_dispatch:
     inputs:
       platform:
